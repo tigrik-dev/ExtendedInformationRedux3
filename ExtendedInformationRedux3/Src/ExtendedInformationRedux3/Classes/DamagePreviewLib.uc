@@ -86,6 +86,7 @@ class DamagePreviewLib extends Object implements(EI_DamagePreviewHelperAPI);
 `define INSERTTOBOTH(WEPDAM) DamageItem.Min=`MINDAM(`WEPDAM);	\\
 	DamageItem.Max=`MAXDAM(`WEPDAM);		\\
 	OriginalPierce+=`WEPDAM.Pierce;         \\
+	OriginalShred+=`WEPDAM.Shred;           \\
 	`INSERTDAMITEM(Normal, true);					\\
 	DamageItem.Min=`WEPDAM.Crit;			\\
 	DamageItem.Max=`WEPDAM.Crit;			\\
@@ -364,9 +365,10 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	local string AbilityName;
 
 	// Begin CHL Issue #1540 - variables for cover DR	
-	local int OriginalMitigation, OriginalPierce;
+	local int OriginalMitigation, OriginalPierce, OriginalShred;
 	local int AppliedMandatoryMitigationMin, AppliedMandatoryMitigationMax;
 	local int MinDamage, MaxDamage;
+	local int UnconditionalShred;
 	// End CHL Issue #1540
 
 	local int IgnoreArmor, IgnoreShields; // CHL Issue #1542
@@ -591,10 +593,19 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		DamageItemCrit.Min += EffectTemplate.GetAttackingDamageModifier_CH(EffectState, SourceUnit, Damageable(TargetUnit), AbilityState, TestEffectParams, NormalDamage.Min+CritDamage.Min, WepDamEffect);
 		DamageItemCrit.Max += EffectTemplate.GetAttackingDamageModifier_CH(EffectState, SourceUnit, Damageable(TargetUnit), AbilityState, TestEffectParams, NormalDamage.Max+CritDamage.Max, WepDamEffect);
 		OriginalPierce += EffectTemplate.GetExtraArmorPiercing(EffectState, SourceUnit, Damageable(TargetUnit), AbilityState, TestEffectParams);
+		OriginalShred += EffectTemplate.GetExtraShredValue(EffectState, SourceUnit, Damageable(TargetUnit), AbilityState, TestEffectParams);
 		`ADDDAMITEM(Normal);
 		DamageItem=DamageItemCrit;
 		`ADDDAMITEM(Crit);
 		`TRACE("Adjusted for SourceUnit.AffectedByEffects. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
+	}
+
+	UnconditionalShred = OriginalShred;
+	foreach SourceUnit.AffectedByEffects(EffectRef)
+	{
+		EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+		EffectTemplate = EffectState.GetX2Effect();
+		OriginalShred += EffectTemplate.GetConditionalExtraShredValue(UnconditionalShred, EffectState, SourceUnit, Damageable(TargetUnit), AbilityState, TestEffectParams);
 	}
 
 	if (TargetUnit != none)
@@ -630,8 +641,7 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	// Dalo: Start CHL Issue #1542
 	IgnoreArmor = WepDamEffect.bIgnoreArmor ? 1 : 0;
 	IgnoreShields = bDoesDamageIgnoreShields ? 1 : 0;
-	// Commented out pending the release of CHL PR #1571
-	//class'CHHelpers'.static.GetCDO().TriggerOverrideDefenseBypass(AppliedDamageTypes, IgnoreArmor, IgnoreShields, TestEffectParams, WepDamEffect);
+	class'CHHelpers'.static.GetCDO().TriggerOverrideDefenseBypass(AppliedDamageTypes, IgnoreArmor, IgnoreShields, TestEffectParams, WepDamEffect);
 	`TRACE("Invoked TriggerOverrideDefenseBypass. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", Original Armor/Shield Ignores:" @ WepDamEffect.bIgnoreArmor $ "/" $ bDoesDamageIgnoreShields $ ", Overridden Ignores:" @ IgnoreArmor > 0 $ "/" $ IgnoreShields > 0);
 	bDoesDamageIgnoreShields = IgnoreShields > 0;
 	// End CHL Issue #1542
@@ -664,7 +674,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		`TRACE("First call to CalculateArmorMitigation. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", MinDamage:" @ MinDamage $ ", MaxDamage:" @ MaxDamage);
 		CalculateArmorMitigation(
 			OriginalMitigation, 
-			OriginalPierce, 
+			OriginalPierce,
+			OriginalShred,
 			AllowsShield,
 			TestEffectParams, 
 			WepDamEffect, 
@@ -684,6 +695,7 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		CalculateArmorMitigation(
 			OriginalMitigation,
 			OriginalPierce,
+			OriginalShred,
 			AllowsShield,
 			TestEffectParams,
 			WepDamEffect,
@@ -725,6 +737,7 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
  *
  * @param OriginalMitigation			How much unmodified armor the unit had before we started calculating.
  * @param OriginalPierce				How much piercing the attack had before we started calculating.
+ * @param OriginalShred					How much shred the attack had before we started calculating.
  * @param AllowsShield					How much shield damage the attack is allowed to deal, required by the CHL helper for issue #743
  * @param TestEffectParams				Effect application context, including hit result state.
  * @param WepDamEffect					Weapon damage effect context (passed to CHL callback; may be unused).
@@ -735,7 +748,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
  */
 static function CalculateArmorMitigation(
 	int OriginalMitigation, 
-	int OriginalPierce, 
+	int OriginalPierce,
+	int OriginalShred,
 	int AllowsShield,
 	EffectAppliedData TestEffectParams, 
 	X2Effect_ApplyWeaponDamage WepDamEffect,
@@ -753,56 +767,58 @@ static function CalculateArmorMitigation(
 	local int MinPierce, MaxPierce;
 	local int MinMitigation, MaxMitigation;
 	local int MinMandatoryMitigation, MaxMandatoryMitigation;
+	local int MinShred, MaxShred;
 	local int NetMitigationMin, NetMitigationMax;
 
 	// Init the WDVs so the helper can correctly calculate how much damage was prevented.
 	MinDamagePreview.Damage = MinDamage;
 	MaxDamagePreview.Damage = MaxDamage;
 
-	// Get adjusted mitigation, piercing, and minimum mitigation
+	// Get adjusted mitigation, piercing, shred, and minimum mitigation
 	// for the attack's minimum damage.
 	MinMitigation = OriginalMitigation;
 	MinPierce = OriginalPierce;
 	MinMandatoryMitigation = 0;
-	// Commented out pending the release of CHL PR #1567.
-	/*class'CHHelpers'.static.GetCDO().TriggerAdjustArmorMitigation(
+	MinShred = OriginalShred;
+	class'CHHelpers'.static.GetCDO().TriggerAdjustArmorMitigation(
 		MinDamage,
 		MinMitigation,
 		MinPierce,
 		MinMandatoryMitigation, // Starts at 0
+		MinShred,
 		TestEffectParams,
 		WepDamEffect,
 		// Tells the event handlers that this is a minimum damage preview.
 		// (The absence of a game state tells them it's *a* damage preview.)
 		true
-	);*/
+	);
 	MinDamagePreview.Spread = MinMitigation;
 	MinDamagePreview.Pierce = MinPierce;
 	MinDamagePreview.PlusOne = MinMandatoryMitigation - AppliedMandatoryMitigationMin;
+	MinDamagePreview.Shred = MinShred;
 	
 	// Now do the same for the attack's maximum damage.
 	MaxMitigation = OriginalMitigation;
 	MaxPierce = OriginalPierce;
 	MaxMandatoryMitigation = 0;
-	// Commented out pending the release of CHL PR #1567.
-	/*class'CHHelpers'.static.GetCDO().TriggerAdjustArmorMitigation(
+	MaxShred = OriginalShred;
+	class'CHHelpers'.static.GetCDO().TriggerAdjustArmorMitigation(
 		MaxDamage,
 		MaxMitigation,
 		MaxPierce,
 		MaxMandatoryMitigation, // Starts at 0
+		MaxShred,
 		TestEffectParams,
 		WepDamEffect
-	);*/
+	);
 	MaxDamagePreview.Spread = MaxMitigation;
 	MaxDamagePreview.Pierce = MaxPierce;
-	MaxDamagePreview.PlusOne = MaxMandatoryMitigation - AppliedMandatoryMitigationMax;	
+	MaxDamagePreview.PlusOne = MaxMandatoryMitigation - AppliedMandatoryMitigationMax;
+	MaxDamagePreview.Shred = MaxShred;
 
 	// Now that we're done adjusting the raw values, let's crunch them into real-(game)-world outcomes!
 	`TRACE("About to call CalculateMitigatedDamagePreview. Min/MaxMitigation:" @ MinMitigation $ "/" $ MaxMitigation $ ", Min/MaxMandatoryMitigation:" @ MinDamagePreview.PlusOne $ "/" $ MaxDamagePreview.PlusOne $ ", Min/MaxDamage:" @ MinDamage $ "/" $ MaxDamage);
-	// Go back to using CHHelpers when CHL PR #1567 is released,
-	// to avoid code duplication and all that stuff.
-	CalculateMitigatedDamagePreview(
-	//class'CHHelpers'.static.CalculateMitigatedDamagePreview(
+	class'CHHelpers'.static.CalculateMitigatedDamagePreview(
 		TestEffectParams.TargetStateObjectRef,
 		MinDamagePreview,
 		MaxDamagePreview,
@@ -1280,65 +1296,4 @@ static function string DamageBreakdownToString(DamageBreakdown DB)
 static function string DamageInfoToString(DamageInfo Info)
 {
 	return "{Label=\"" $ Info.Label $ "\", Min=" $ string(Info.Min) $ ", Max=" $ string(Info.Max) $ "}";
-}
-
-// TODO: Delete this function when CHL PR #1567 is released
-// Helper function to calculate mitigated damage for ShotWings/ShotHUD.
-// Quick reminder: Spread holds mitigation, PlusOne holds minimum mitigation. 
-static simulated function CalculateMitigatedDamagePreview(StateObjectReference Target, WeaponDamageValue MinDamageValue, WeaponDamageValue MaxDamageValue, int AllowsShield, out int MinDamage, out int MaxDamage, out int NetMitigationMin, out int NetMitigationMax)
-{
-	local XComGameStateHistory History;
-	local XComGameState_Unit TargetUnit;
-	local int TargetShields;
-	local int MandatoryDamage;
-	local int GuaranteedDamageMin, GuaranteedDamageMax;
-	
-	History = `XCOMHISTORY;
-
-	if (MinDamageValue.Spread == 0 && MaxDamageValue.Spread == 0 || Target.ObjectId == 0)
-	{
-		return;
-	}
-
-	TargetUnit = XComGameState_Unit(History.GetGameStateForObjectId(Target.ObjectID));
-	if (TargetUnit == none)
-	{
-		return;
-	}
-
-	if (!class'X2Effect_ApplyWeaponDamage'.default.NO_MINIMUM_DAMAGE) // Account for issue #321
-	{
-		MandatoryDamage = 1;
-	}
-	else
-	{
-		MandatoryDamage = 0;
-	}
-	GuaranteedDamageMin = MandatoryDamage;
-	GuaranteedDamageMax = MandatoryDamage;
-
-	// If shields are applicable and not subject to mitigation,
-	// then we are never guaranteed HP damage, but always
-	// guaranteed shield damage so let's preview that.
-	if (AllowsShield > 0 && !class'X2Effect_ApplyWeaponDamage'.default.ARMOR_BEFORE_SHIELD) // From issue #743
-	{
-		TargetShields = TargetUnit.GetCurrentStat(eStat_ShieldHP);
-	}
-	if (TargetShields > MandatoryDamage)
-	{
-		GuaranteedDamageMin = min(MinDamage, TargetShields);
-		GuaranteedDamageMax = min(MaxDamage, TargetShields);
-	}
-	
-	// This is a bit condensed from the real damage calculator, so to summarize:
-	// 1. Subtract piercing from mitigation.
-	// 2. Don't let mitigation drop below the minimum mitigation.
-	// 3. Now subtract mitigation from damage.
-	// 4. Make sure damage is *at least* the guaranteed damage for this attack.
-	MinDamage = max(MinDamage - max(MinDamageValue.Spread - MinDamageValue.Pierce, MinDamageValue.PlusOne), min(GuaranteedDamageMin, MinDamage));
-	MaxDamage = max(MaxDamage - max(MaxDamageValue.Spread - MaxDamageValue.Pierce, MaxDamageValue.PlusOne), min(GuaranteedDamageMax, MaxDamage));
-
-	// Net mitigation for ShotWings: How much damage did the armor actually prevent?
-	NetMitigationMin = MinDamage - MinDamageValue.Damage;
-	NetMitigationMax = MaxDamage - MaxDamageValue.Damage;
 }
