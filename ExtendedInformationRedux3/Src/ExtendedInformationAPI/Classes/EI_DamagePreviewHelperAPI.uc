@@ -21,4 +21,10 @@ struct DamageBreakdown
 	var int Bonus;
 };
 
-function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, StateObjectReference TargetRef, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out DamageBreakdown NormalMitigationDamage, out DamageBreakdown CritMitigationDamage);
+struct DamageBreakdownOutcome
+{
+	var DamageBreakdown Damage;
+	var float Chance;
+};
+
+function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, StateObjectReference TargetRef, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out array<DamageBreakdownOutcome> NormalDamageOutcomes, out array<DamageBreakdownOutcome> CritDamageOutcomes);

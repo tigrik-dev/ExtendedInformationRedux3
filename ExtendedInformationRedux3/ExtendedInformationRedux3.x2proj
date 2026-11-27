@@ -81,6 +81,9 @@
     <Content Include="Src\ExtendedInformationRedux3\Classes\DamageLib.uc">
       <SubType>Content</SubType>
     </Content>
+    <Content Include="Src\ExtendedInformationRedux3\Classes\DamageOutcomeLib.uc">
+      <SubType>Content</SubType>
+    </Content>
     <Content Include="Src\ExtendedInformationRedux3\Classes\DamagePreviewLib.uc">
       <SubType>Content</SubType>
     </Content>

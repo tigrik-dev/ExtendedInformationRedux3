@@ -12,7 +12,7 @@
  *
  * @author Mr.Nice
  */
-class DamagePreviewLib extends Object implements(EI_DamagePreviewHelperAPI);
+class DamagePreviewLib extends Object dependson(DamageOutcomeLib) implements(EI_DamagePreviewHelperAPI);
 
 `include(ExtendedInformationRedux3\Src\ExtendedInformationRedux3\EIR_LoggerMacros.uci)
 `include(ExtendedInformationRedux3\Src\ModConfigMenuAPI\MCM_API_CfgHelpers.uci)
@@ -203,11 +203,11 @@ static function bool DamagePreviewFnHandler(XComGameState_Ability AbilityState, 
 /**
  * Default fallback damage preview logic.
  */
-static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, StateObjectReference TargetRef, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out DamageBreakdown NormalMitigationDamage, out DamageBreakdown CritMitigationDamage)
+static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, StateObjectReference TargetRef, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out array<DamageBreakdownOutcome> NormalDamageOutcomes, out array<DamageBreakdownOutcome> CritDamageOutcomes)
 {
 	local X2AbilityTemplate AbilityTemplate;
 	local X2AbilityMultiTarget_BurstFire BurstFire;
-	local WeaponDamageValue	MinDamagePreview, MaxDamagePreview, EmptyDamagePreview;
+	local WeaponDamageValue	MinDamagePreview, MaxDamagePreview, EmptyDamagePreview, BaseDamageValue, ExtraDamageValue, AmmoDamageValue, BonusEffectDamageValue;
 	local array<X2Effect> TargetEffects;
 	local XComGameState_BaseObject TargetObj;
 	local Damageable DamageableTarget;
@@ -217,6 +217,12 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 	local X2Effect Effect;
 	local DamageInfo DamageItem, BalanceItem;
 	local string AbilityName;
+	local array<DamageValueOutcome> DamageOutcomes;
+	local XComGameState_Item SourceWeapon, LoadedAmmo;
+	local X2Effect_ApplyWeaponDamage ApplyWeaponDamageEffect;
+	local array<Name> AppliedDamageTypes;
+	local X2AmmoTemplate AmmoTemplate;
+	local XComGameStateHistory History;
 
 	`TRACE_ENTRY("TargetRef.ObjectID:" @ TargetRef.ObjectID );
 
@@ -274,6 +280,56 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 			MaxDamagePreview=EmptyDamagePreview;
 			Effect.GetDamagePreview(TargetRef, AbilityState, bAsPrimaryTarget, MinDamagePreview , MaxDamagePreview, AllowsShield);
 
+			// Determine distributions of each damage outcome by taking PlusOne into account
+			if (Effect.IsA(X2Effect_ApplyWeaponDamage))
+			{
+				ApplyWeaponDamageEffect = X2Effect_ApplyWeaponDamage(Effect);
+				SourceWeapon = AbilityState.SourceAmmo.ObjectID > 0 ? AbilityState.GetSourceAmmo() : AbilityState.GetSourceWeapon();
+				if (SourceWeapon != None)
+				{
+					History = `XCOMHISTORY;
+					TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(TargetRef.ObjectID));
+					SourceUnit = XComGameState_Unit(History.GetGameStateForObjectID(AbilityState.OwnerStateObject.ObjectID));
+
+					if (!ApplyWeaponDamageEffect.bIgnoreBaseDamage)
+					{
+						SourceWeapon.GetBaseWeaponDamageValue(TargetUnit, BaseDamageValue);
+						ApplyWeaponDamageEffect.ModifyDamageValue(BaseDamageValue, TargetUnit, AppliedDamageTypes);
+					}
+					if (ApplyWeaponDamageEffect.DamageTag != '')
+					{
+						SourceWeapon.GetWeaponDamageValue(TargetUnit, ApplyWeaponDamageEffect.DamageTag, ExtraDamageValue);
+						ModifyDamageValue(ExtraDamageValue, TargetUnit, AppliedDamageTypes);
+					}
+
+					if (SourceWeapon.HasLoadedAmmo() && !ApplyWeaponDamageEffect.bIgnoreBaseDamage)
+					{
+						LoadedAmmo = XComGameState_Item(History.GetGameStateForObjectID(SourceWeapon.LoadedAmmo.ObjectID));
+						AmmoTemplate = X2AmmoTemplate(LoadedAmmo.GetMyTemplate()); 
+						if (AmmoTemplate != None) AmmoTemplate.GetTotalDamageModifier(LoadedAmmo, SourceUnit, TargetUnit, AmmoDamageValue);
+						else LoadedAmmo.GetBaseWeaponDamageValue(TargetUnit, AmmoDamageValue);
+						ModifyDamageValue(AmmoDamageValue, TargetUnit, AppliedDamageTypes);
+					}
+
+					if (BaseDamageValue.PlusOne > 0)
+					{
+						//TODO_1
+					}
+					if (ExtraDamageValue.PlusOne > 0)
+					{
+						//TODO_2
+					}	
+					if (AmmoDamageValue.PlusOne > 0)
+					{
+						//TODO_3
+					}
+					if (BonusEffectDamageValue.PlusOne > 0)
+					{
+						//TODO_4
+					}
+				}
+			}
+
 			BalanceItem.Min=MinDamagePreview.Damage;
 			BalanceItem.Max=MaxDamagePreview.Damage;
 
@@ -284,6 +340,10 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 				BalanceItem.Min -= DamageItem.Min;
 				DamageItem.Label = `LABELFROMMOD(DamageModInfo);
 				`ADDDAMITEM(Normal);
+				class'DamageOutcomeLib'.static.AddDamageToOutcomes(
+					NormalDamageOutcomes,
+					DamageItem
+				);
 				`TRACE("Added Damage Item. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", BalanceItem:" @ DamageInfoToString(BalanceItem));
 			}
 
@@ -294,11 +354,25 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 				BalanceItem.Max-=DamageItem.Max;
 				DamageItem.Label=`LABELFROMMOD(DamageModInfo);
 				`ADDDAMITEM(Normal);
+				class'DamageOutcomeLib'.static.AddDamageToOutcomes(
+					NormalDamageOutcomes,
+					DamageItem
+				);
 				`TRACE("Added Damage Item. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", BalanceItem:" @ DamageInfoToString(BalanceItem));
 			}
 
 			DamageItem=BalanceItem;
 			`ADDDAMITEM(Normal, true);
+
+			class'DamageOutcomeLib'.static.BuildWeaponDamageOutcomes(
+				MinDamagePreview,
+				DamageOutcomes
+			);
+
+			class'DamageOutcomeLib'.static.ConvertDamageValueOutcomes(
+				DamageOutcomes,
+				NormalDamageOutcomes
+			);
 	
 			DamageItem.Min = MinDamagePreview.Crit;
 			DamageItem.Max = MaxDamagePreview.Crit;
@@ -332,6 +406,10 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 		DamageItem.Max = Rupture;
 		DamageItem.Label = class'X2StatusEffects'.default.RupturedFriendlyName;
 		`ADDDAMITEM(Normal);
+		class'DamageOutcomeLib'.static.AddDamageToOutcomes(
+			NormalDamageOutcomes,
+			DamageItem
+		);
 		`TRACE("Added Damage Item. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", DamageItem:" @ DamageInfoToString(DamageItem));
 	}
 	`TRACE_EXIT("AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
