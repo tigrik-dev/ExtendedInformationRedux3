@@ -1,4 +1,11 @@
-class KillChanceLib extends Object;
+/**
+ * KillChanceLib
+ *
+ * Calculates the probability that a shot deals at least the target's
+ * remaining HP. The HUD uses armor-mitigated outcome distributions.
+ * Range-based helpers are also available for callers that only have endpoints.
+ */
+class KillChanceLib extends Object dependson(EI_DamagePreviewHelperAPI);
 
 `include(ExtendedInformationRedux3\Src\ExtendedInformationRedux3\EIR_LoggerMacros.uci)
 
@@ -178,4 +185,47 @@ static function float GetGrazeKillProbability(int MinDamage, int MaxDamage, int 
 
     `TRACE_EXIT("Return:" @ Result);
     return Result;
+}
+
+/**
+ * Calculates Kill Chance from the preview's armor-mitigated rolls.
+ * For each hit type, sums the probability of dealing at least the unit's
+ * current HP and weights it by that hit type's shot probability.
+ *
+ * @param Breakdown   Shot result probabilities as percentages.
+ * @param Outcomes    Armor-mitigated normal, critical, and graze distributions.
+ * @param Target      Target whose primary unit supplies the HP threshold.
+ * @return int        Rounded kill percentage, or zero if no target unit is found.
+ */
+static function int GetKillChanceFromOutcomes(ShotBreakdown Breakdown, const out ShotDamageOutcomes Outcomes, AvailableTarget Target)
+{
+	local XComGameState_Unit UnitState;
+	local float TargetHP, Percentage, HitDamageChance, CritDamageChance, GrazeDamageChance;
+	local float HitContribution, CritContribution, GrazeContribution;
+	local int RoundedPercentage;
+
+	UnitState = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Target.PrimaryTarget.ObjectID));
+	if (UnitState == none)
+		return 0;
+
+	TargetHP = UnitState.GetCurrentStat(eStat_HP);
+	`DEBUG("======== Kill Chance from Mitigated Outcomes ========");
+	`DEBUG("Target HP remaining:" @ TargetHP @ "| A roll is lethal when mitigated damage >= target HP.");
+	`DEBUG("RollChance is conditional on the hit type. Only lethal rolls contribute to lethal roll weight.");
+	HitDamageChance = class'DamageOutcomeLib'.static.ChanceToReachDamage(Outcomes.Normal, TargetHP, "Normal hit");
+	CritDamageChance = class'DamageOutcomeLib'.static.ChanceToReachDamage(Outcomes.Crit, TargetHP, "Crit");
+	GrazeDamageChance = class'DamageOutcomeLib'.static.ChanceToReachDamage(Outcomes.Graze, TargetHP, "Graze");
+	HitContribution = Breakdown.ResultTable[eHit_Success] * HitDamageChance;
+	CritContribution = Breakdown.ResultTable[eHit_Crit] * CritDamageChance;
+	GrazeContribution = Breakdown.ResultTable[eHit_Graze] * GrazeDamageChance;
+	Percentage = HitContribution + CritContribution + GrazeContribution;
+	RoundedPercentage = class'PercentageLib'.static.RoundPercentage(Percentage);
+	`DEBUG("Normal hit contribution:" @ Breakdown.ResultTable[eHit_Success] $ "%" @ "*" @ HitDamageChance @ "=" @ HitContribution @ "percentage points");
+	`DEBUG("Crit contribution:" @ Breakdown.ResultTable[eHit_Crit] $ "%" @ "*" @ CritDamageChance @ "=" @ CritContribution @ "percentage points");
+	`DEBUG("Graze contribution:" @ Breakdown.ResultTable[eHit_Graze] $ "%" @ "*" @ GrazeDamageChance @ "=" @ GrazeContribution @ "percentage points");
+	`DEBUG("KillChance = HitRollChance*HitDamageChance + CritRollChance*CritDamageChance + GrazeRollChance*GrazeDamageChance");
+	`DEBUG("KillChance = (" $ Breakdown.ResultTable[eHit_Success] @ "*" @ HitDamageChance @ ") + (" @ Breakdown.ResultTable[eHit_Crit] @ "*" @ CritDamageChance @ ") + (" @ Breakdown.ResultTable[eHit_Graze] @ "*" @ GrazeDamageChance @ ") =" @ Percentage $ "%");
+	`DEBUG("Rounded Kill Chance:" @ RoundedPercentage $ "%");
+	`DEBUG("======================================================");
+	return RoundedPercentage;
 }

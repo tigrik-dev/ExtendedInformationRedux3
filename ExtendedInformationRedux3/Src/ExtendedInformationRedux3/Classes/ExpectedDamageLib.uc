@@ -5,13 +5,14 @@
  * based on XCOM 2 / LWOTC hit mechanics.
  *
  * Responsibilities:
- * - Compute Expected Damage using hit/crit/graze probabilities
- * - Correctly calculate graze damage using floor(dmg * 0.5)
+ * - Weight normal, critical, and graze damage by their shot probabilities
+ * - Compute the mean from each preview distribution, including PlusOne rolls
+ * - Provide range-based calculations for callers that only have endpoints
  * - Provide formatted output string for UI display
  * 
  * @author Tigrik
  */
-class ExpectedDamageLib extends Object;
+class ExpectedDamageLib extends Object dependson(EI_DamagePreviewHelperAPI);
 
 `include(ExtendedInformationRedux3\Src\ExtendedInformationRedux3\EIR_LoggerMacros.uci)
 
@@ -146,4 +147,36 @@ static function float GetAvgGraze(int MinDamage, int MaxDamage)
 
 	`TRACE_EXIT("AvgGraze:" @ AvgGraze);
     return AvgGraze;
+}
+
+/**
+ * Calculates the average damage per attempted shot from the preview rolls.
+ * Each hit type's mean is weighted by its shot probability. Misses contribute
+ * zero damage.
+ *
+ * @param Breakdown   Shot result probabilities as percentages.
+ * @param Outcomes    Normal, critical, and graze distributions selected for display.
+ * @return float      Expected damage before HUD formatting.
+ */
+static function float GetExpectedDamageFromOutcomes(ShotBreakdown Breakdown, const out ShotDamageOutcomes Outcomes)
+{
+	local float NormalMean, CritMean, GrazeMean, ExpectedDamage;
+	local float HitContribution, CritContribution, GrazeContribution;
+
+	`DEBUG("======== Expected Damage from Outcomes ========");
+	`DEBUG("RollChance is conditional on the hit type. WeightedDamage = damage * roll chance as a fraction.");
+	NormalMean = class'DamageOutcomeLib'.static.MeanDamage(Outcomes.Normal, "Normal hit");
+	CritMean = class'DamageOutcomeLib'.static.MeanDamage(Outcomes.Crit, "Crit");
+	GrazeMean = class'DamageOutcomeLib'.static.MeanDamage(Outcomes.Graze, "Graze");
+	HitContribution = Breakdown.ResultTable[eHit_Success] * NormalMean / 100.0;
+	CritContribution = Breakdown.ResultTable[eHit_Crit] * CritMean / 100.0;
+	GrazeContribution = Breakdown.ResultTable[eHit_Graze] * GrazeMean / 100.0;
+	ExpectedDamage = HitContribution + CritContribution + GrazeContribution;
+	`DEBUG("Normal hit contribution:" @ Breakdown.ResultTable[eHit_Success] $ "%" @ "*" @ NormalMean @ "=" @ HitContribution);
+	`DEBUG("Crit contribution:" @ Breakdown.ResultTable[eHit_Crit] $ "%" @ "*" @ CritMean @ "=" @ CritContribution);
+	`DEBUG("Graze contribution:" @ Breakdown.ResultTable[eHit_Graze] $ "%" @ "*" @ GrazeMean @ "=" @ GrazeContribution);
+	`DEBUG("Expected = (HitChance * NormalMean + CritChance * CritMean + GrazeChance * GrazeMean) / 100");
+	`DEBUG("Expected = (" $ Breakdown.ResultTable[eHit_Success] @ "*" @ NormalMean @ "+" @ Breakdown.ResultTable[eHit_Crit] @ "*" @ CritMean @ "+" @ Breakdown.ResultTable[eHit_Graze] @ "*" @ GrazeMean @ ") / 100 =" @ ExpectedDamage);
+	`DEBUG("===============================================");
+	return ExpectedDamage;
 }

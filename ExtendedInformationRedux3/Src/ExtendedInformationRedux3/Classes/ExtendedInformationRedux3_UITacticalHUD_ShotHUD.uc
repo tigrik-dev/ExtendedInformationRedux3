@@ -7,6 +7,7 @@
  * Responsibilities:
  * - Display Hit, Crit, Graze, and Miss chances for abilities
  * - Show Crit Damage preview for abilities with damage output
+ * - Display Expected Damage and Kill Chance using weighted damage outcomes
  * - Handle dynamic UI layout based on screen resolution and DLC availability
  * - Render visual hit bars and UI text elements, including assist and aim bonuses
  * - Integrate counterattack logic for melee and special abilities
@@ -14,7 +15,7 @@
  *
  * @author Mr.Nice / Sebkulu
  */
-class ExtendedInformationRedux3_UITacticalHUD_ShotHUD extends UITacticalHUD_ShotHUD config(ShotHUD) dependson(ExtendedInformationRedux3_UITacticalHUD_ShotWings, HackCalcLib);
+class ExtendedInformationRedux3_UITacticalHUD_ShotHUD extends UITacticalHUD_ShotHUD config(ShotHUD) dependson(ExtendedInformationRedux3_UITacticalHUD_ShotWings, HackCalcLib, EI_DamagePreviewHelperAPI);
 
 `include(ExtendedInformationRedux3\Src\ModConfigMenuAPI\MCM_API_CfgHelpers.uci)
 `include(ExtendedInformationRedux3\Src\ExtendedInformationRedux3\LangFallBack.uci)
@@ -225,6 +226,9 @@ simulated function FindClosestRes(out int ResX, out int ResY)
 
 /**
  * Updates Shot HUD every frame to reflect current ability and target state.
+ * Requests damage distributions when Expected Damage or Kill Chance is shown.
+ * Expected Damage uses the display distribution. Kill Chance uses the
+ * armor-mitigated distribution regardless of the armor display setting.
  */
 simulated function Update() 
 {
@@ -242,8 +246,9 @@ simulated function Update()
     local UIUnitFlag UnitFlag;
     //local WeaponDamageValue MinDamageValue, MaxDamageValue;
     local X2TargetingMethod TargetingMethod;
-    local bool WillBreakConcealment, WillEndTurn, bHide;
+    local bool WillBreakConcealment, WillEndTurn, bHide, bShowExpectedDamage, bBuildDamageOutcomes;
 	local DamageBreakdown NormalDamage, CritDamage, NormalMitigationDamage, CritMitigationDamage;
+	local ShotDamageOutcomes DisplayOutcomes, MitigatedOutcomes;
 	local XComGameState_Unit UnitState;
 	local XComGameStateHistory History;
 	// New from Grimy Shot Bar
@@ -345,15 +350,18 @@ simulated function Update()
 			skAbilityState=XComGameState_Ability(History.GetGameStateForObjectID(UnitState.FindAbility('SkirmisherPostAbilityMelee').ObjectID));
 		}
 		else skAbilityState=SelectedAbilityState;
+
+		bShowExpectedDamage = getEXPECTED_DAMAGE() || ExpectedDamageSlotIndices.Length > 0;
+		bBuildDamageOutcomes = bShowExpectedDamage || KillChanceSlotIndices.Length > 0;
 		// In the rare case that this ability is self-targeting, but has a multi-target effect on units around it,
 		// look at the damage preview, just not against the target (self).
 		if (SelectedAbilityTemplate.AbilityTargetStyle.IsA('X2AbilityTarget_Self')
 			&& SelectedAbilityTemplate.AbilityMultiTargetStyle != none
 			&& SelectedAbilityTemplate.AbilityMultiTargetEffects.Length > 0 )
 		{
-			class'DamagePreviewLib'.static.GetDamagePreview(skAbilityState, EmptyRef, NormalDamage, CritDamage, NormalMitigationDamage, CritMitigationDamage);
+			class'DamagePreviewLib'.static.GetDamagePreview(skAbilityState, EmptyRef, NormalDamage, CritDamage, NormalMitigationDamage, CritMitigationDamage, DisplayOutcomes, MitigatedOutcomes, bBuildDamageOutcomes);
 		}
-		else class'DamagePreviewLib'.static.GetDamagePreview(skAbilityState, Target, NormalDamage, CritDamage, NormalMitigationDamage, CritMitigationDamage);
+		else class'DamagePreviewLib'.static.GetDamagePreview(skAbilityState, Target, NormalDamage, CritDamage, NormalMitigationDamage, CritMitigationDamage, DisplayOutcomes, MitigatedOutcomes, bBuildDamageOutcomes);
 
         //Set up percent to hit / crit values
         //*********************************************************************************
@@ -375,9 +383,9 @@ simulated function Update()
 			}
 
 			// Calculate and save Expected Damage if it needs to be displayed by either method
-			if (getEXPECTED_DAMAGE() || ExpectedDamageSlotIndices.Length > 0)
+			if (bShowExpectedDamage)
 			{
-				fExpectedDamage = class'ExpectedDamageLib'.static.GetExpectedDamage(kBreakdown, NormalDamage, CritDamage);
+				fExpectedDamage = class'ExpectedDamageLib'.static.GetExpectedDamageFromOutcomes(kBreakdown, DisplayOutcomes);
 			}
 
 			// If test mode is enabled - test how ShotHUD looks like with certain values in it
@@ -578,9 +586,9 @@ simulated function Update()
 		else
 		{
 			// Calculate and save Expected Damage if it needs to be displayed by either method
-			if (getEXPECTED_DAMAGE() || ExpectedDamageSlotIndices.Length > 0)
+			if (bShowExpectedDamage)
 			{
-				fExpectedDamage = class'ExpectedDamageLib'.static.GetExpectedDamage(kBreakdown, NormalDamage, CritDamage);
+				fExpectedDamage = class'ExpectedDamageLib'.static.GetExpectedDamageFromOutcomes(kBreakdown, DisplayOutcomes);
 			}
 			// Tigrik: Print e.g. "Damage: 3-5"
 			PrintShotDamage(kBreakdown, NormalDamage, CritDamage, fExpectedDamage);
@@ -620,7 +628,7 @@ simulated function Update()
 		{
 			foreach KillChanceSlotIndices(j)
 			{
-				FontString = string(class'KillChanceLib'.static.GetKillChance(kBreakdown, NormalMitigationDamage, CritMitigationDamage, kTarget)) $ "%";
+				FontString = string(class'KillChanceLib'.static.GetKillChanceFromOutcomes(kBreakdown, MitigatedOutcomes, kTarget)) $ "%";
 				FontString = class'UIUtilities_Text'.static.GetColoredText(FontString, class'ColorLib'.static.IndexToEUIState(get_SHOTHUD_COLOR_KILL_CHANCE()), , SlotOffsets[j].bAlignRight ? "right" : "left");
 				FontString = class'UIUtilities_Text'.static.AddFontInfo(FontString,false,true, , ValueFontSize);
 				SlotValues[j].SetPosition(SlotOffsets[j].OffsetX-(TEXTWIDTH*int(SlotOffsets[j].bAlignRight))+IndexToOffsetX(j),(AlignOffsetY(TacticalHUD, SlotOffsets[j].OffsetY)));

@@ -9,10 +9,12 @@
  * - Separate normal and crit damage breakdowns
  * - Support both template-based and fallback preview systems
  * - Provide detailed per-source damage contributions
+ * - Build weighted normal, critical, and graze outcomes for shot metrics
+ * - Supply separate display and armor-mitigated outcome distributions
  *
  * @author Mr.Nice
  */
-class DamagePreviewLib extends Object dependson(DamageOutcomeLib) implements(EI_DamagePreviewHelperAPI);
+class DamagePreviewLib extends Object dependson(EI_DamagePreviewHelperAPI) implements(EI_DamagePreviewHelperAPI);
 
 `include(ExtendedInformationRedux3\Src\ExtendedInformationRedux3\EIR_LoggerMacros.uci)
 `include(ExtendedInformationRedux3\Src\ModConfigMenuAPI\MCM_API_CfgHelpers.uci)
@@ -93,19 +95,30 @@ class DamagePreviewLib extends Object dependson(DamageOutcomeLib) implements(EI_
 	`INSERTDAMITEM(Crit, true)					\\
 
 /**
- * Entry point for damage preview calculation.
+ * Builds an ability's damage preview and, when requested, its distributions.
+ * Uses custom preview callbacks first. If they supply only damage ranges,
+ * the outcome builder estimates probabilities from those endpoints.
  *
- * @param AbilityState   Ability being evaluated
- * @param TargetRef      Target reference
- * @param NormalDamage   Output normal damage breakdown
- * @param CritDamage     Output crit damage breakdown
+ * @param AbilityState   Ability being evaluated.
+ * @param TargetRef   Reference to the preview target.
+ * @param NormalDamage   Output normal damage range and breakdown.
+ * @param CritDamage   Output bonus critical damage range and breakdown.
+ * @param NormalMitigationDamage   Output normal damage breakdown after armor mitigation.
+ * @param CritMitigationDamage   Output bonus critical damage breakdown after armor mitigation.
+ * @param DisplayOutcomes   Shot outcomes using the armor display setting.
+ * @param MitigatedOutcomes   Shot outcomes with applicable armor mitigation, regardless of the display setting.
+ * @param bBuildOutcomes   Whether to build probability distributions as well as ranges.
  */
-static function GetDamagePreview(XComGameState_Ability AbilityState, StateObjectReference TargetRef, optional out DamageBreakdown NormalDamage, optional out DamageBreakdown CritDamage, optional out DamageBreakdown NormalMitigationDamage, optional out DamageBreakdown CritMitigationDamage)
+static function GetDamagePreview(XComGameState_Ability AbilityState, StateObjectReference TargetRef, optional out DamageBreakdown NormalDamage, optional out DamageBreakdown CritDamage, optional out DamageBreakdown NormalMitigationDamage, optional out DamageBreakdown CritMitigationDamage, optional out ShotDamageOutcomes DisplayOutcomes, optional out ShotDamageOutcomes MitigatedOutcomes, optional bool bBuildOutcomes)
 {
 	local X2AbilityTemplate AbilityTemplate;
 	local EI_DamagePreviewTemplateAPI EIPreview;
 	local int AllowsShield;
 	local string AbilityName;
+	local ShotDamageOutcomes EmptyOutcomes;
+
+	DisplayOutcomes = EmptyOutcomes;
+	MitigatedOutcomes = EmptyOutcomes;
 
 	`TRACE_ENTRY("TargetRef.ObjectID:" @ TargetRef.ObjectID);
 
@@ -126,6 +139,11 @@ static function GetDamagePreview(XComGameState_Ability AbilityState, StateObject
 		`TRACE_IF("EIPreview != none. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 		if (EIPreview.EIDamagePreviewFn(EI_DamagePreviewHelperAPI(class'XComEngine'.static.GetClassDefaultObject(default.class)), AbilityState, TargetRef, NormalDamage, CritDamage, AllowsShield))
 		{
+			if (bBuildOutcomes)
+			{
+				class'DamageOutcomeLib'.static.BuildRangePreview(NormalDamage.Min, NormalDamage.Max, CritDamage.Min, CritDamage.Max, DisplayOutcomes);
+				MitigatedOutcomes = DisplayOutcomes;
+			}
 			`TRACE_EXIT("Used EIPreview. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 			return;
 		}
@@ -135,11 +153,16 @@ static function GetDamagePreview(XComGameState_Ability AbilityState, StateObject
 		`TRACE_IF("AbilityTemplate.DamagePreviewFn != none. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 		if (DamagePreviewFnHandler(AbilityState, AbilityTemplate, TargetRef, NormalDamage, CritDamage, AllowsShield))
 		{
+			if (bBuildOutcomes)
+			{
+				class'DamageOutcomeLib'.static.BuildRangePreview(NormalDamage.Min, NormalDamage.Max, CritDamage.Min, CritDamage.Max, DisplayOutcomes);
+				MitigatedOutcomes = DisplayOutcomes;
+			}
 			`TRACE_EXIT("Used Template Fn. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 			return;
 		}
 	}
-	NormalAbilityDamagePreview(AbilityState, TargetRef, NormalDamage, CritDamage, AllowsShield, NormalMitigationDamage, CritMitigationDamage);
+	NormalAbilityDamagePreviewWithOutcomes(AbilityState, TargetRef, NormalDamage, CritDamage, AllowsShield, NormalMitigationDamage, CritMitigationDamage, DisplayOutcomes, MitigatedOutcomes, bBuildOutcomes);
 	`DEBUG("AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 	`TRACE_EXIT("AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 }
@@ -201,13 +224,49 @@ static function bool DamagePreviewFnHandler(XComGameState_Ability AbilityState, 
 }
 
 /**
- * Default fallback damage preview logic.
+ * Implements the damage preview interface for ability templates.
+ * Returns the normal and critical outcome lists from the display distribution.
+ *
+ * @param AbilityState   Ability being evaluated.
+ * @param TargetRef   Reference to the preview target.
+ * @param NormalDamage   Output normal damage range and breakdown.
+ * @param CritDamage   Output bonus critical damage range and breakdown.
+ * @param AllowsShield   Output allowance for damage that can be applied to shields.
+ * @param NormalMitigationDamage   Optional normal damage breakdown after armor mitigation.
+ * @param CritMitigationDamage   Optional bonus critical damage breakdown after armor mitigation.
+ * @param NormalDamageOutcomes   Optional normal hit outcomes using the armor display setting.
+ * @param CritDamageOutcomes   Optional total critical hit outcomes using the armor display setting.
  */
-static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, StateObjectReference TargetRef, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out array<DamageBreakdownOutcome> NormalDamageOutcomes, out array<DamageBreakdownOutcome> CritDamageOutcomes)
+function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, StateObjectReference TargetRef, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, optional out DamageBreakdown NormalMitigationDamage, optional out DamageBreakdown CritMitigationDamage, optional out array<DamageBreakdownOutcome> NormalDamageOutcomes, optional out array<DamageBreakdownOutcome> CritDamageOutcomes)
+{
+	local ShotDamageOutcomes DisplayOutcomes, MitigatedOutcomes;
+
+	NormalAbilityDamagePreviewWithOutcomes(AbilityState, TargetRef, NormalDamage, CritDamage, AllowsShield, NormalMitigationDamage, CritMitigationDamage, DisplayOutcomes, MitigatedOutcomes, true);
+	NormalDamageOutcomes = DisplayOutcomes.Normal;
+	CritDamageOutcomes = DisplayOutcomes.Crit;
+}
+
+/**
+ * Aggregates the ability's damage effects for the selected target.
+ * When requested, combines outcomes from multiple effects or burst shots
+ * within each hit type.
+ *
+ * @param AbilityState   Ability being evaluated.
+ * @param TargetRef   Reference to the preview target.
+ * @param NormalDamage   Output normal damage range and breakdown.
+ * @param CritDamage   Output bonus critical damage range and breakdown.
+ * @param AllowsShield   Output allowance for damage that can be applied to shields.
+ * @param NormalMitigationDamage   Output normal damage breakdown after armor mitigation.
+ * @param CritMitigationDamage   Output bonus critical damage breakdown after armor mitigation.
+ * @param DisplayOutcomes   Shot outcomes using the armor display setting.
+ * @param MitigatedOutcomes   Shot outcomes with applicable armor mitigation, regardless of the display setting.
+ * @param bBuildOutcomes   Whether to build probability distributions as well as ranges.
+ */
+static function NormalAbilityDamagePreviewWithOutcomes(XComGameState_Ability AbilityState, StateObjectReference TargetRef, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out DamageBreakdown NormalMitigationDamage, out DamageBreakdown CritMitigationDamage, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes, bool bBuildOutcomes)
 {
 	local X2AbilityTemplate AbilityTemplate;
 	local X2AbilityMultiTarget_BurstFire BurstFire;
-	local WeaponDamageValue	MinDamagePreview, MaxDamagePreview, EmptyDamagePreview, BaseDamageValue, ExtraDamageValue, AmmoDamageValue, BonusEffectDamageValue;
+	local WeaponDamageValue	MinDamagePreview, MaxDamagePreview, EmptyDamagePreview;
 	local array<X2Effect> TargetEffects;
 	local XComGameState_BaseObject TargetObj;
 	local Damageable DamageableTarget;
@@ -217,12 +276,9 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 	local X2Effect Effect;
 	local DamageInfo DamageItem, BalanceItem;
 	local string AbilityName;
-	local array<DamageValueOutcome> DamageOutcomes;
-	local XComGameState_Item SourceWeapon, LoadedAmmo;
+	local ShotDamageOutcomes EffectOutcomes, SingleShotDisplay, SingleShotMitigated;
+	local int ExtraShot;
 	local X2Effect_ApplyWeaponDamage ApplyWeaponDamageEffect;
-	local array<Name> AppliedDamageTypes;
-	local X2AmmoTemplate AmmoTemplate;
-	local XComGameStateHistory History;
 
 	`TRACE_ENTRY("TargetRef.ObjectID:" @ TargetRef.ObjectID );
 
@@ -273,62 +329,16 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 
 	foreach TargetEffects(Effect)
 	{
-		if (!X2Effect_ApplyWeaponDamage(Effect).bApplyOnHit)
+		if (Effect == none)
+			continue;
+
+		ApplyWeaponDamageEffect = X2Effect_ApplyWeaponDamage(Effect);
+		if (ApplyWeaponDamageEffect == none || !ApplyWeaponDamageEffect.bApplyOnHit)
 		{
 			`TRACE_IF("!X2Effect_ApplyWeaponDamage(Effect).bApplyOnHit");
 			MinDamagePreview=EmptyDamagePreview;
 			MaxDamagePreview=EmptyDamagePreview;
 			Effect.GetDamagePreview(TargetRef, AbilityState, bAsPrimaryTarget, MinDamagePreview , MaxDamagePreview, AllowsShield);
-
-			// Determine distributions of each damage outcome by taking PlusOne into account
-			if (Effect.IsA(X2Effect_ApplyWeaponDamage))
-			{
-				ApplyWeaponDamageEffect = X2Effect_ApplyWeaponDamage(Effect);
-				SourceWeapon = AbilityState.SourceAmmo.ObjectID > 0 ? AbilityState.GetSourceAmmo() : AbilityState.GetSourceWeapon();
-				if (SourceWeapon != None)
-				{
-					History = `XCOMHISTORY;
-					TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(TargetRef.ObjectID));
-					SourceUnit = XComGameState_Unit(History.GetGameStateForObjectID(AbilityState.OwnerStateObject.ObjectID));
-
-					if (!ApplyWeaponDamageEffect.bIgnoreBaseDamage)
-					{
-						SourceWeapon.GetBaseWeaponDamageValue(TargetUnit, BaseDamageValue);
-						ApplyWeaponDamageEffect.ModifyDamageValue(BaseDamageValue, TargetUnit, AppliedDamageTypes);
-					}
-					if (ApplyWeaponDamageEffect.DamageTag != '')
-					{
-						SourceWeapon.GetWeaponDamageValue(TargetUnit, ApplyWeaponDamageEffect.DamageTag, ExtraDamageValue);
-						ModifyDamageValue(ExtraDamageValue, TargetUnit, AppliedDamageTypes);
-					}
-
-					if (SourceWeapon.HasLoadedAmmo() && !ApplyWeaponDamageEffect.bIgnoreBaseDamage)
-					{
-						LoadedAmmo = XComGameState_Item(History.GetGameStateForObjectID(SourceWeapon.LoadedAmmo.ObjectID));
-						AmmoTemplate = X2AmmoTemplate(LoadedAmmo.GetMyTemplate()); 
-						if (AmmoTemplate != None) AmmoTemplate.GetTotalDamageModifier(LoadedAmmo, SourceUnit, TargetUnit, AmmoDamageValue);
-						else LoadedAmmo.GetBaseWeaponDamageValue(TargetUnit, AmmoDamageValue);
-						ModifyDamageValue(AmmoDamageValue, TargetUnit, AppliedDamageTypes);
-					}
-
-					if (BaseDamageValue.PlusOne > 0)
-					{
-						//TODO_1
-					}
-					if (ExtraDamageValue.PlusOne > 0)
-					{
-						//TODO_2
-					}	
-					if (AmmoDamageValue.PlusOne > 0)
-					{
-						//TODO_3
-					}
-					if (BonusEffectDamageValue.PlusOne > 0)
-					{
-						//TODO_4
-					}
-				}
-			}
 
 			BalanceItem.Min=MinDamagePreview.Damage;
 			BalanceItem.Max=MaxDamagePreview.Damage;
@@ -340,10 +350,6 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 				BalanceItem.Min -= DamageItem.Min;
 				DamageItem.Label = `LABELFROMMOD(DamageModInfo);
 				`ADDDAMITEM(Normal);
-				class'DamageOutcomeLib'.static.AddDamageToOutcomes(
-					NormalDamageOutcomes,
-					DamageItem
-				);
 				`TRACE("Added Damage Item. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", BalanceItem:" @ DamageInfoToString(BalanceItem));
 			}
 
@@ -354,33 +360,27 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 				BalanceItem.Max-=DamageItem.Max;
 				DamageItem.Label=`LABELFROMMOD(DamageModInfo);
 				`ADDDAMITEM(Normal);
-				class'DamageOutcomeLib'.static.AddDamageToOutcomes(
-					NormalDamageOutcomes,
-					DamageItem
-				);
 				`TRACE("Added Damage Item. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", BalanceItem:" @ DamageInfoToString(BalanceItem));
 			}
 
 			DamageItem=BalanceItem;
 			`ADDDAMITEM(Normal, true);
 
-			class'DamageOutcomeLib'.static.BuildWeaponDamageOutcomes(
-				MinDamagePreview,
-				DamageOutcomes
-			);
-
-			class'DamageOutcomeLib'.static.ConvertDamageValueOutcomes(
-				DamageOutcomes,
-				NormalDamageOutcomes
-			);
-	
 			DamageItem.Min = MinDamagePreview.Crit;
 			DamageItem.Max = MaxDamagePreview.Crit;
-			//DamageItem.Label=AbilityName;
 			`ADDDAMITEM(Crit, true);
+			if (bBuildOutcomes && (MinDamagePreview.Damage != 0 || MaxDamagePreview.Damage != 0 || DamageItem.Min != 0 || DamageItem.Max != 0))
+			{
+				// Generic effects expose only their final endpoints.
+				class'DamageOutcomeLib'.static.BuildRangePreview(MinDamagePreview.Damage, MaxDamagePreview.Damage, DamageItem.Min, DamageItem.Max, EffectOutcomes);
+				class'DamageOutcomeLib'.static.AddShotOutcomes(DisplayOutcomes, EffectOutcomes);
+				class'DamageOutcomeLib'.static.AddShotOutcomes(MitigatedOutcomes, EffectOutcomes);
+			}
 		}
 		else
-			GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage(Effect), TargetRef, AbilityState, bAsPrimaryTarget, NormalDamage, CritDamage, AllowsShield, NormalMitigationDamage, CritMitigationDamage);
+		{
+			GetWeaponDamagePreview(ApplyWeaponDamageEffect, TargetRef, AbilityState, bAsPrimaryTarget, NormalDamage, CritDamage, AllowsShield, NormalMitigationDamage, CritMitigationDamage, DisplayOutcomes, MitigatedOutcomes, bBuildOutcomes, Rupture);
+		}
 	}
 
 	`TRACE("After foreach TargetEffects(Effect). AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
@@ -396,6 +396,16 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 			NormalDamage.Max += NormalDamage.Max * BurstFire.NumExtraShots;
 			CritDamage.Min += CritDamage.Min * BurstFire.NumExtraShots;
 			CritDamage.Max += CritDamage.Max * BurstFire.NumExtraShots;
+			if (bBuildOutcomes)
+			{
+				SingleShotDisplay = DisplayOutcomes;
+				SingleShotMitigated = MitigatedOutcomes;
+				for (ExtraShot = 0; ExtraShot < BurstFire.NumExtraShots; ++ExtraShot)
+				{
+					class'DamageOutcomeLib'.static.AddShotOutcomes(DisplayOutcomes, SingleShotDisplay);
+					class'DamageOutcomeLib'.static.AddShotOutcomes(MitigatedOutcomes, SingleShotMitigated);
+				}
+			}
 			`TRACE("Adjusted damage based on BurstFire. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", DamageItem:" @ DamageInfoToString(DamageItem));
 		}
 	}
@@ -406,19 +416,31 @@ static function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, S
 		DamageItem.Max = Rupture;
 		DamageItem.Label = class'X2StatusEffects'.default.RupturedFriendlyName;
 		`ADDDAMITEM(Normal);
-		class'DamageOutcomeLib'.static.AddDamageToOutcomes(
-			NormalDamageOutcomes,
-			DamageItem
-		);
 		`TRACE("Added Damage Item. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", DamageItem:" @ DamageInfoToString(DamageItem));
 	}
 	`TRACE_EXIT("AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 }
 
 /**
- * Core weapon damage calculation logic.
+ * Adds a weapon damage effect to the preview.
+ * Builds the tooltip ranges and optionally runs each discrete weapon roll
+ * through the damage modifiers and armor calculation.
+ *
+ * @param WepDamEffect   Weapon damage effect associated with the ability.
+ * @param TargetRef   Reference to the preview target.
+ * @param AbilityState   Ability being evaluated.
+ * @param bAsPrimaryTarget   Whether to set the preview context's primary target to TargetRef.
+ * @param NormalDamage   Output normal damage range and breakdown.
+ * @param CritDamage   Output bonus critical damage range and breakdown.
+ * @param AllowsShield   Output allowance for damage that can be applied to shields.
+ * @param NormalMitigationDamage   Output normal damage breakdown after armor mitigation.
+ * @param CritMitigationDamage   Output bonus critical damage breakdown after armor mitigation.
+ * @param DisplayOutcomes   Shot outcomes using the armor display setting.
+ * @param MitigatedOutcomes   Shot outcomes with applicable armor mitigation, regardless of the display setting.
+ * @param bBuildOutcomes   Whether to build probability distributions as well as ranges.
+ * @param Rupture   Existing rupture damage bonus on the target.
  */
-static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, StateObjectReference TargetRef, XComGameState_Ability AbilityState, bool bAsPrimaryTarget, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out DamageBreakdown NormalMitigationDamage, out DamageBreakdown CritMitigationDamage)
+static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, StateObjectReference TargetRef, XComGameState_Ability AbilityState, bool bAsPrimaryTarget, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out DamageBreakdown NormalMitigationDamage, out DamageBreakdown CritMitigationDamage, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes, bool bBuildOutcomes, int Rupture)
 {
 	local XComGameStateHistory History;
 	local XComGameState_Unit TargetUnit, SourceUnit;
@@ -439,7 +461,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	local bool bDoesDamageIgnoreShields;
 
 	local DamageInfo DamageItem, DamageItemCrit;
-	//local DamageModifierInfo DamageModInfo;
+	local int RollDamage, RollSpread, RollCrit;
+	local array<int> PlusOneChances;
 	local string AbilityName;
 
 	// Begin CHL Issue #1540 - variables for cover DR	
@@ -511,6 +534,14 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		DamageItem.Min=TargetUnit.GetCurrentStat(eStat_HP) + TargetUnit.GetCurrentStat(eStat_ShieldHP) - NormalDamage.Min;
 		DamageItem.Max=TargetUnit.GetCurrentStat(eStat_HP) + TargetUnit.GetCurrentStat(eStat_ShieldHP) - NormalDamage.Max;
 		`ADDDAMITEM(Normal);
+		if (bBuildOutcomes)
+		{
+			RollDamage = int(TargetUnit.GetCurrentStat(eStat_HP) + TargetUnit.GetCurrentStat(eStat_ShieldHP));
+			class'DamageOutcomeLib'.static.BuildUniformOutcomes(RollDamage, RollDamage, DisplayOutcomes.Normal);
+			DisplayOutcomes.Crit = DisplayOutcomes.Normal;
+			DisplayOutcomes.Graze = DisplayOutcomes.Normal;
+			MitigatedOutcomes = DisplayOutcomes;
+		}
 		`TRACE("Added Damage Item. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", DamageItem:" @ DamageInfoToString(DamageItem));
 		`TRACE_EXIT("AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 		return;
@@ -520,6 +551,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	WepDamEffect.ModifyDamageValue(BonusEffectDamageValue, TargetUnit, AppliedDamageTypes);
 	DamageItem.Label=AbilityName;
 	`INSERTTOBOTH(BonusEffectDamageValue);
+	if (bBuildOutcomes)
+		AddDamageRollComponent(BonusEffectDamageValue, RollDamage, RollSpread, RollCrit, PlusOneChances);
 	`TRACE("Added BonusEffectDamageValue. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 
 	if (SourceWeapon != None)
@@ -541,6 +574,12 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 					UpgradeDamageValue.PlusOne=0;
 					DamageItem.Label=WeaponUpgradeTemplate.GetItemFriendlyName();
 					`INSERTTOBOTH(UpgradeDamageValue);
+					if (bBuildOutcomes)
+					{
+						if (WeaponUpgradeTemplate.GetBonusAmountFn != none)
+							UpgradeDamageValue.Damage = WeaponUpgradeTemplate.GetBonusAmountFn(WeaponUpgradeTemplate);
+						AddDamageRollComponent(UpgradeDamageValue, RollDamage, RollSpread, RollCrit, PlusOneChances);
+					}
 					`TRACE("Added UpgradeDamageValue. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 				}
 			}
@@ -564,6 +603,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 				UpgradeDamageValue.PlusOne=0;
 				DamageItem.Label=WeaponUpgradeTemplate.GetItemFriendlyName();
 				`INSERTTOBOTH(UpgradeDamageValue);
+				if (bBuildOutcomes)
+					AddDamageRollComponent(UpgradeDamageValue, RollDamage, RollSpread, RollCrit, PlusOneChances);
 				`TRACE("Added UpgradeDamageValue. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 			}
 		}
@@ -587,6 +628,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 			WepDamEffect.ModifyDamageValue(AmmoDamageValue, TargetUnit, AppliedDamageTypes);
 			DamageItem.Label=LoadedAmmo.GetMyTemplate().GetItemFriendlyName(LoadedAmmo.ObjectID);
 			`INSERTTOBOTH(AmmoDamageValue);
+			if (bBuildOutcomes)
+				AddDamageRollComponent(AmmoDamageValue, RollDamage, RollSpread, RollCrit, PlusOneChances);
 			`TRACE("Added AmmoDamageValue. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 		}
 
@@ -597,6 +640,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 			WepDamEffect.ModifyDamageValue(BaseDamageValue, TargetUnit, AppliedDamageTypes);
 			DamageItem.Label=SourceWeapon.GetMyTemplate().GetItemFriendlyName(SourceWeapon.ObjectID);
 			`INSERTTOBOTH(BaseDamageValue);
+			if (bBuildOutcomes)
+				AddDamageRollComponent(BaseDamageValue, RollDamage, RollSpread, RollCrit, PlusOneChances);
 			`TRACE("Added BaseDamageValue. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 		}
 		if (WepDamEffect.DamageTag != '')
@@ -606,6 +651,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 			WepDamEffect.ModifyDamageValue(ExtraDamageValue, TargetUnit, AppliedDamageTypes);
 			DamageItem.Label=SourceWeapon.GetMyTemplate().GetItemFriendlyName(SourceWeapon.ObjectID);
 			`INSERTTOBOTH(ExtraDamageValue);
+			if (bBuildOutcomes)
+				AddDamageRollComponent(ExtraDamageValue, RollDamage, RollSpread, RollCrit, PlusOneChances);
 			`TRACE("Added ExtraDamageValue. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 		}
 	}
@@ -614,8 +661,11 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	TestEffectParams.AbilityInputContext.AbilityTemplateName = AbilityState.GetMyTemplateName();
 	TestEffectParams.ItemStateObjectRef = AbilityState.SourceWeapon;
 	TestEffectParams.AbilityStateObjectRef = AbilityState.GetReference();
-	TestEffectParams.SourceStateObjectRef = SourceUnit.GetReference();
-	TestEffectParams.PlayerStateObjectRef = SourceUnit.ControllingPlayer;
+	if (SourceUnit != none)
+	{
+		TestEffectParams.SourceStateObjectRef = SourceUnit.GetReference();
+		TestEffectParams.PlayerStateObjectRef = SourceUnit.ControllingPlayer;
+	}
 	TestEffectParams.TargetStateObjectRef = TargetRef;
 	if (bAsPrimaryTarget)
 	{
@@ -702,7 +752,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		}
 	}
 
-	// Tigrik: Add missing damage modifiers. Account for CHL #923
+	// This builds the tooltip range. ApplyRolledDamageModifiers runs the same
+	// Highlander hooks on each damage roll for Expected Damage and Kill Chance.
 	ApplyPostDefaultDamageModifierEffects(History, SourceUnit, TargetUnit, AbilityState, TestEffectParams, DamageItem, DamageItemCrit, NormalDamage, CritDamage, WepDamEffect);
 
 	// Dalo: Start CHL Issue #1542
@@ -724,12 +775,13 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	CritMitigationDamage = CritDamage;
 
 	// Dalo: Begin CHL Issue #1540 - preview armor DR
-	if (TargetUnit != none && IgnoreArmor == 0 && NormalDamage.Min > 0)
+	if (TargetUnit != none && IgnoreArmor == 0)
+		OriginalMitigation = TargetUnit.GetArmorMitigationForUnitFlag();
+	if (OriginalMitigation > 0 && NormalDamage.Min > 0)
 	{
 		`TRACE_IF("Get_SHOW_MITIGATION() && TargetUnit != none && !bIgnoreArmor && NormalDamage.Min > 0");
 		// Dalo: The original mitigation (and original minimum mitigation, i.e. 0)
 		// are shared across both damage values, so can be initialized here.
-		OriginalMitigation = TargetUnit.GetArmorMitigationForUnitFlag();
 		AppliedMandatoryMitigationMin = 0;
 		AppliedMandatoryMitigationMax = 0;
 		DamageItem.Label = class'XGLocalizedData'.default.ArmorMitigation;
@@ -786,7 +838,323 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	}
 	// End CHL Issue #1540
 	
+	if (bBuildOutcomes)
+	{
+		AddWeaponEffectOutcomes(History, SourceUnit, TargetUnit, AbilityState, TestEffectParams, WepDamEffect,
+			RollDamage, RollSpread, RollCrit, PlusOneChances, Rupture, OriginalMitigation, OriginalPierce,
+			!bDoesDamageIgnoreShields, DisplayOutcomes, MitigatedOutcomes);
+	}
+
 	`TRACE_EXIT("AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
+}
+
+/**
+ * Adds a damage component to the weapon roll inputs.
+ * Damage, spread, and crit bonuses are summed. Positive PlusOne values
+ * are kept separate because each one represents an independent roll.
+ *
+ * @param Value   Damage component after damage-type and immunity adjustments.
+ * @param Damage   Accumulated base damage.
+ * @param Spread   Accumulated spread.
+ * @param Crit   Accumulated bonus critical damage.
+ * @param PlusOneChances   Accumulated list of positive PlusOne percentages.
+ */
+static function AddDamageRollComponent(WeaponDamageValue Value, out int Damage, out int Spread, out int Crit, out array<int> PlusOneChances)
+{
+	Damage += Value.Damage;
+	Spread += Value.Spread;
+	Crit += Value.Crit;
+	if (Value.PlusOne > 0)
+	{
+		`DEBUG("PLUSONE_COMPONENT: Damage=" @ Value.Damage @ "Spread=" @ Value.Spread @ "PlusOne=" @ Value.PlusOne);
+		PlusOneChances.AddItem(Value.PlusOne);
+	}
+}
+
+/**
+ * Builds normal, critical, and graze outcomes for one weapon damage effect.
+ * Applies modifiers and armor to each roll, merges equal damage values, and
+ * adds the resulting distributions to the ability's accumulated outcomes.
+ *
+ * @param History   Game state history used to resolve active effects.
+ * @param SourceUnit   Unit using the ability.
+ * @param TargetUnit   Target unit, if available.
+ * @param AbilityState   Ability being previewed.
+ * @param Params   Preview effect context.
+ * @param WepDamEffect   Weapon damage effect associated with the ability.
+ * @param BaseDamage   Combined base damage before spread and PlusOne.
+ * @param Spread   Combined spread around the base damage.
+ * @param CritBonus   Damage added to each critical roll.
+ * @param PlusOneChances   Independent +1 damage chances as integer percentages.
+ * @param Rupture   Existing rupture damage bonus on the target.
+ * @param Armor   Armor mitigation to use before accounting for pierce.
+ * @param BasePierce   Signed piercing before attacker effects and stats.
+ * @param bAllowsShield   Whether this effect can damage shields.
+ * @param DisplayOutcomes   Shot outcomes using the armor display setting.
+ * @param MitigatedOutcomes   Shot outcomes with applicable armor mitigation, regardless of the display setting.
+ */
+static function AddWeaponEffectOutcomes(XComGameStateHistory History, XComGameState_Unit SourceUnit, XComGameState_Unit TargetUnit,
+	XComGameState_Ability AbilityState, EffectAppliedData Params, X2Effect_ApplyWeaponDamage WepDamEffect,
+	int BaseDamage, int Spread, int CritBonus, const out array<int> PlusOneChances, int Rupture, int Armor, int BasePierce,
+	bool bAllowsShield, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes)
+{
+	local array<DamageBreakdownOutcome> Rolls;
+	local ShotDamageOutcomes Unmitigated, Mitigated;
+	local DamageBreakdownOutcome Roll;
+	local int Damage, PostArmor, Pierce;
+
+	class'DamageOutcomeLib'.static.BuildWeaponOutcomes(BaseDamage, Spread, PlusOneChances, Rolls);
+	`DEBUG("PLUSONE_INPUT: Ability=" @ AbilityState.GetMyFriendlyName() @ "BaseDamage=" @ BaseDamage @ "Spread=" @ Spread @ "PlusOneCount=" @ PlusOneChances.Length);
+	foreach PlusOneChances(Pierce)
+		`DEBUG("PLUSONE_CHANCE: " @ Pierce);
+	`DEBUG("PLUSONE_MITIGATION_INPUT: Armor=" @ Armor @ "BasePierce=" @ BasePierce @ "NegativePierceConsumesArmor=" @ (Armor > 0 && BasePierce < 0));
+	foreach Rolls(Roll)
+		`DEBUG("PLUSONE_ROLL: Damage=" @ Roll.Damage.Min @ "Chance=" @ Roll.Chance);
+
+	foreach Rolls(Roll)
+	{
+		Params.AbilityResultContext.HitResult = eHit_Success;
+		Pierce = BasePierce;
+		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min, Rupture, Pierce);
+		PostArmor = MitigateDamageRoll(Damage, Armor, Pierce, bAllowsShield, Params, WepDamEffect);
+		class'DamageOutcomeLib'.static.AddOutcome(Unmitigated.Normal, Damage, Roll.Chance, "Normal before armor");
+		class'DamageOutcomeLib'.static.AddOutcome(Mitigated.Normal, PostArmor, Roll.Chance, "Normal after armor");
+
+		Params.AbilityResultContext.HitResult = eHit_Crit;
+		Pierce = BasePierce;
+		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min + CritBonus, Rupture, Pierce);
+		PostArmor = MitigateDamageRoll(Damage, Armor, Pierce, bAllowsShield, Params, WepDamEffect);
+		class'DamageOutcomeLib'.static.AddOutcome(Unmitigated.Crit, Damage, Roll.Chance, "Crit before armor");
+		class'DamageOutcomeLib'.static.AddOutcome(Mitigated.Crit, PostArmor, Roll.Chance, "Crit after armor");
+
+		Params.AbilityResultContext.HitResult = eHit_Graze;
+		Pierce = BasePierce;
+		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll,
+			int(float(Roll.Damage.Min) * WepDamEffect.GRAZE_DMG_MULT), Rupture, Pierce);
+		PostArmor = MitigateDamageRoll(Damage, Armor, Pierce, bAllowsShield, Params, WepDamEffect);
+		class'DamageOutcomeLib'.static.AddOutcome(Unmitigated.Graze, Damage, Roll.Chance, "Graze before armor");
+		class'DamageOutcomeLib'.static.AddOutcome(Mitigated.Graze, PostArmor, Roll.Chance, "Graze after armor");
+	}
+
+	if (Get_SHOW_MITIGATION())
+		class'DamageOutcomeLib'.static.AddShotOutcomes(DisplayOutcomes, Mitigated);
+	else
+		class'DamageOutcomeLib'.static.AddShotOutcomes(DisplayOutcomes, Unmitigated);
+	class'DamageOutcomeLib'.static.AddShotOutcomes(MitigatedOutcomes, Mitigated);
+	LogOutcomeList("PLUSONE_FINAL_NORMAL", Unmitigated.Normal);
+	LogOutcomeList("PLUSONE_FINAL_CRIT", Unmitigated.Crit);
+	LogOutcomeList("PLUSONE_FINAL_GRAZE", Unmitigated.Graze);
+	LogOutcomeList("PLUSONE_FINAL_MITIGATED_NORMAL", Mitigated.Normal);
+	LogOutcomeList("PLUSONE_FINAL_MITIGATED_CRIT", Mitigated.Crit);
+	LogOutcomeList("PLUSONE_FINAL_MITIGATED_GRAZE", Mitigated.Graze);
+}
+
+/**
+ * Logs the damage and probability weight of each outcome at DEBUG level.
+ *
+ * @param Label   Label identifying the distribution in the log.
+ * @param Outcomes   Damage outcomes to log.
+ */
+static function LogOutcomeList(string Label, const out array<DamageBreakdownOutcome> Outcomes)
+{
+	local DamageBreakdownOutcome Outcome;
+	foreach Outcomes(Outcome)
+		`DEBUG(Label @ "Damage=" @ Outcome.Damage.Min @ "Chance=" @ Outcome.Chance);
+}
+
+/**
+ * Gets post-armor damage for a single roll by applying the existing armor
+ * preview calculation to a range with identical endpoints.
+ *
+ * @param Damage   Damage before armor mitigation.
+ * @param Armor   Armor mitigation before pierce.
+ * @param Pierce   Signed piercing for this roll.
+ * @param bAllowsShield   Whether this roll can damage shields.
+ * @param Params   Preview context including the roll's hit result.
+ * @param WepDamEffect   Weapon damage effect associated with the ability.
+ * @return int   Damage remaining after armor mitigation.
+ */
+static function int MitigateDamageRoll(int Damage, int Armor, int Pierce, bool bAllowsShield, EffectAppliedData Params, X2Effect_ApplyWeaponDamage WepDamEffect)
+{
+	local int NetMin, NetMax, MandatoryMin, MandatoryMax;
+
+	if (Damage <= 0 || Armor <= 0)
+	{
+		`TRACE("OUTCOME_ARMOR: Skipped. HitResult=" @ Params.AbilityResultContext.HitResult @ "Damage=" @ Damage @ "Armor=" @ Armor @ "Pierce=" @ Pierce);
+		return Damage;
+	}
+
+	NetMin = Damage;
+	NetMax = Damage;
+	CalculateArmorMitigation(Armor, Pierce, bAllowsShield ? Damage : 0, Params, WepDamEffect, MandatoryMin, MandatoryMax, NetMin, NetMax);
+	// The range helper returns a signed adjustment, not the remaining damage.
+	`DEBUG("PLUSONE_ARMOR_ROLL: HitResult=" @ Params.AbilityResultContext.HitResult @ "RawDamage=" @ Damage @ "Armor=" @ Armor @ "Pierce=" @ Pierce @ "AllowsShield=" @ bAllowsShield @ "NetArmorAdjustment=" @ NetMin @ "FinalDamage=" @ (Damage + NetMin));
+	return Damage + NetMin;
+}
+
+/**
+ * Applies rupture and applicable Highlander damage modifiers to one roll.
+ * Pre-default and post-default stages truncate the net change at the end
+ * of each stage. The roll keeps its probability while its damage changes.
+ *
+ * @param History   Game state history used to resolve active effects.
+ * @param SourceUnit   Unit using the ability.
+ * @param TargetUnit   Target unit, if available.
+ * @param AbilityState   Ability being previewed.
+ * @param Params   Preview context with this roll's hit result.
+ * @param WepDamEffect   Weapon damage effect associated with the ability.
+ * @param Roll   Original weapon roll and probability, used for tracing.
+ * @param Damage   Starting damage after applying normal, crit, or graze scaling.
+ * @param Rupture   Existing rupture damage bonus on the target.
+ * @param Pierce   Piercing to update with attacker effects and armor piercing stats.
+ * @return int   Modified damage before armor mitigation.
+ */
+static function int ApplyRolledDamageModifiers(XComGameStateHistory History, XComGameState_Unit SourceUnit, XComGameState_Unit TargetUnit,
+	XComGameState_Ability AbilityState, const out EffectAppliedData Params, X2Effect_ApplyWeaponDamage WepDamEffect,
+	DamageBreakdownOutcome Roll, int Damage, int Rupture, out int Pierce)
+{
+	local StateObjectReference EffectRef;
+	local XComGameState_Effect EffectState;
+	local X2Effect_Persistent EffectTemplate;
+	local Damageable Target;
+	local float CurrentDamage, FractionalModifier;
+	local int BaseDefenseDelta, IntegerModifier, StageDamage, ExtraPierce;
+	local bool bTrace;
+
+	bTrace = class'EIR_Logger'.default.bEnableTrace;
+	if (bTrace)
+	{
+		`TRACE("OUTCOME_MODIFIER_BEGIN: Ability=" @ AbilityState.GetMyFriendlyName() @ "Target=" @ Params.TargetStateObjectRef.ObjectID
+			@ "HitResult=" @ Params.AbilityResultContext.HitResult @ "WeaponRoll=" @ Roll.Damage.Min @ "Chance=" @ Roll.Chance
+			@ "DamageAfterHitResult=" @ Damage @ "Rupture=" @ Rupture @ "BasePierce=" @ Pierce);
+	}
+
+	if (Damage > 0)
+		Damage += Rupture;
+	if (bTrace)
+		`TRACE("OUTCOME_MODIFIER_STAGE: Rupture. DamageAfter=" @ Damage);
+	if (SourceUnit == none)
+	{
+		`TRACE("OUTCOME_MODIFIER_END: No source unit. DamageBeforeArmor=" @ Damage @ "Pierce=" @ Pierce);
+		return Damage;
+	}
+
+	Target = Damageable(TargetUnit);
+	CurrentDamage = Damage;
+	foreach SourceUnit.AffectedByEffects(EffectRef)
+	{
+		EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+		EffectTemplate = EffectState.GetX2Effect();
+		FractionalModifier = EffectTemplate.GetPreDefaultAttackingDamageModifier_CH(EffectState, SourceUnit, Target, AbilityState, Params, CurrentDamage, WepDamEffect, none);
+		if (bTrace)
+			TraceRollModifier("GetPreDefaultAttackingDamageModifier_CH", EffectTemplate, CurrentDamage, FractionalModifier);
+		CurrentDamage += FractionalModifier;
+	}
+	if (TargetUnit != none)
+	{
+		foreach TargetUnit.AffectedByEffects(EffectRef)
+		{
+			EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+			EffectTemplate = EffectState.GetX2Effect();
+			FractionalModifier = EffectTemplate.GetPreDefaultDefendingDamageModifier_CH(EffectState, SourceUnit, TargetUnit, AbilityState, Params, CurrentDamage, WepDamEffect, none);
+			if (bTrace)
+				TraceRollModifier("GetPreDefaultDefendingDamageModifier_CH", EffectTemplate, CurrentDamage, FractionalModifier);
+			CurrentDamage += FractionalModifier;
+		}
+	}
+	// Highlander truncates the net change once at the end of each fractional stage.
+	StageDamage = Damage + int(CurrentDamage - Damage);
+	if (bTrace)
+		`TRACE("OUTCOME_MODIFIER_STAGE: Pre-default. Input=" @ Damage @ "BeforeTruncation=" @ CurrentDamage @ "DamageAfter=" @ StageDamage);
+	Damage = StageDamage;
+
+	if (TargetUnit != none)
+	{
+		foreach TargetUnit.AffectedByEffects(EffectRef)
+		{
+			EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+			EffectTemplate = EffectState.GetX2Effect();
+			IntegerModifier = EffectTemplate.GetBaseDefendingDamageModifier(EffectState, SourceUnit, Target, AbilityState, Params, Damage, WepDamEffect);
+			BaseDefenseDelta += IntegerModifier;
+			if (bTrace)
+				`TRACE("OUTCOME_MODIFIER: GetBaseDefendingDamageModifier. Effect=" @ EffectTemplate.EffectName @ "Input=" @ Damage @ "Delta=" @ IntegerModifier @ "AccumulatedDelta=" @ BaseDefenseDelta);
+		}
+		Damage += BaseDefenseDelta;
+		if (bTrace)
+			`TRACE("OUTCOME_MODIFIER_STAGE: Base defense. TotalDelta=" @ BaseDefenseDelta @ "DamageAfter=" @ Damage);
+	}
+	foreach SourceUnit.AffectedByEffects(EffectRef)
+	{
+		EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+		EffectTemplate = EffectState.GetX2Effect();
+		IntegerModifier = EffectTemplate.GetAttackingDamageModifier_CH(EffectState, SourceUnit, Target, AbilityState, Params, Damage, WepDamEffect);
+		if (bTrace)
+			TraceRollModifier("GetAttackingDamageModifier_CH", EffectTemplate, Damage, IntegerModifier);
+		Damage += IntegerModifier;
+		ExtraPierce = EffectTemplate.GetExtraArmorPiercing(EffectState, SourceUnit, Target, AbilityState, Params);
+		Pierce += ExtraPierce;
+		if (bTrace)
+			`TRACE("OUTCOME_MODIFIER: GetExtraArmorPiercing. Effect=" @ EffectTemplate.EffectName @ "Delta=" @ ExtraPierce @ "PierceAfter=" @ Pierce);
+	}
+	ExtraPierce = int(SourceUnit.GetCurrentStat(eStat_ArmorPiercing));
+	Pierce += ExtraPierce;
+	if (bTrace)
+		`TRACE("OUTCOME_MODIFIER_STAGE: Source armor piercing stat. Delta=" @ ExtraPierce @ "PierceAfter=" @ Pierce);
+	if (TargetUnit != none)
+	{
+		foreach TargetUnit.AffectedByEffects(EffectRef)
+		{
+			EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+			EffectTemplate = EffectState.GetX2Effect();
+			IntegerModifier = EffectTemplate.GetDefendingDamageModifier(EffectState, SourceUnit, Target, AbilityState, Params, Damage, WepDamEffect);
+			if (bTrace)
+				TraceRollModifier("GetDefendingDamageModifier", EffectTemplate, Damage, IntegerModifier);
+			Damage += IntegerModifier;
+		}
+	}
+
+	CurrentDamage = Damage;
+	foreach SourceUnit.AffectedByEffects(EffectRef)
+	{
+		EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+		EffectTemplate = EffectState.GetX2Effect();
+		FractionalModifier = EffectTemplate.GetPostDefaultAttackingDamageModifier_CH(EffectState, SourceUnit, Target, AbilityState, Params, CurrentDamage, WepDamEffect, none);
+		if (bTrace)
+			TraceRollModifier("GetPostDefaultAttackingDamageModifier_CH", EffectTemplate, CurrentDamage, FractionalModifier);
+		CurrentDamage += FractionalModifier;
+	}
+	if (TargetUnit != none)
+	{
+		foreach TargetUnit.AffectedByEffects(EffectRef)
+		{
+			EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+			EffectTemplate = EffectState.GetX2Effect();
+			FractionalModifier = EffectTemplate.GetPostDefaultDefendingDamageModifier_CH(EffectState, SourceUnit, TargetUnit, AbilityState, Params, CurrentDamage, WepDamEffect, none);
+			if (bTrace)
+				TraceRollModifier("GetPostDefaultDefendingDamageModifier_CH", EffectTemplate, CurrentDamage, FractionalModifier);
+			CurrentDamage += FractionalModifier;
+		}
+	}
+	StageDamage = Damage + int(CurrentDamage - Damage);
+	if (bTrace)
+	{
+		`TRACE("OUTCOME_MODIFIER_STAGE: Post-default. Input=" @ Damage @ "BeforeTruncation=" @ CurrentDamage @ "DamageAfter=" @ StageDamage);
+		`TRACE("OUTCOME_MODIFIER_END: DamageBeforeArmor=" @ StageDamage @ "Pierce=" @ Pierce @ "Chance=" @ Roll.Chance);
+	}
+	return StageDamage;
+}
+
+/**
+ * Traces the input, returned delta, and resulting damage of a modifier call.
+ *
+ * @param Hook   Name of the Highlander modifier callback.
+ * @param EffectTemplate   Effect that supplied the modifier.
+ * @param Damage   Damage passed to the callback.
+ * @param Modifier   Signed damage change returned by the callback.
+ */
+static function TraceRollModifier(string Hook, X2Effect_Persistent EffectTemplate, float Damage, float Modifier)
+{
+	`TRACE("OUTCOME_MODIFIER:" @ Hook @ "Effect=" @ EffectTemplate.EffectName @ "Input=" @ Damage @ "Delta=" @ Modifier @ "DamageAfter=" @ (Damage + Modifier));
 }
 
 /**
