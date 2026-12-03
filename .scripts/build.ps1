@@ -28,14 +28,11 @@ $builder = [BuildProject]::new("ExtendedInformationRedux3", $srcDirectory, $sdkP
 # Create an X2EMPT_HIGHLANDER_FOLDER environment variable (if it does not already exist)
 # containing the path to your local Highlander repository or the Highlander's mod folder,
 # then uncomment the line:
-if ($useHighlanderFromEnv -or $env:X2EMPT_HIGHLANDER_FOLDER) {
+if ($useHighlanderFromEnv) {
+    # Hid this behind a switch so I don't break your workflow!
+    # I've been building all my mods like this, very ergonomic
+    # once it's set up. --Dalo
     $builder.IncludeSrc($env:X2EMPT_HIGHLANDER_FOLDER)
-} else {
-    # ModBuddy builds also need the current Highlander function declarations.
-    $workshopSource = Join-Path $gamePath '..\..\..\workshop\content\268500\1134256495\Src'
-    if (Test-Path (Join-Path $workshopSource 'XComGame\Classes\CHHelpers.uc')) {
-        $builder.IncludeSrc((Resolve-Path $workshopSource).Path)
-    }
 }
 
 # Uncomment to use additional global Custom Src to build against.
