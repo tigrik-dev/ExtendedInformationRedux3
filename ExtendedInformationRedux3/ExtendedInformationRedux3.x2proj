@@ -87,6 +87,9 @@
     <Content Include="Src\ExtendedInformationRedux3\Classes\DamagePreviewLib.uc">
       <SubType>Content</SubType>
     </Content>
+    <Content Include="Src\ExtendedInformationRedux3\Classes\MultiStrikeDamageLib.uc">
+      <SubType>Content</SubType>
+    </Content>
     <Content Include="Src\ExtendedInformationRedux3\Classes\EIR_Logger.uc">
       <SubType>Content</SubType>
     </Content>

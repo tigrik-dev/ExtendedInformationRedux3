@@ -256,6 +256,8 @@ simulated function Update()
    	local int offsetX, Current, i, j;
 	local float Chance[4];
 	local float fExpectedDamage;
+	local bool bSequenceMetrics;
+	local int SequenceKillChance;
 
 	`TRACE_ENTRY("");
     TacticalHUD = UITacticalHUD(Screen);
@@ -382,8 +384,12 @@ simulated function Update()
 				skAimBonus=AimBonus;
 			}
 
-			// Calculate and save Expected Damage if it needs to be displayed by either method
-			if (bShowExpectedDamage)
+			if (bBuildDamageOutcomes && !IsSkPostMelee)
+			{
+				bSequenceMetrics = class'MultiStrikeDamageLib'.static.TryGetSequenceMetrics(SelectedAbilityState, UnitState,
+					kTarget, kBreakdown, fExpectedDamage, SequenceKillChance);
+			}
+			if (bShowExpectedDamage && !bSequenceMetrics)
 			{
 				fExpectedDamage = class'ExpectedDamageLib'.static.GetExpectedDamageFromOutcomes(kBreakdown, DisplayOutcomes);
 			}
@@ -628,7 +634,10 @@ simulated function Update()
 		{
 			foreach KillChanceSlotIndices(j)
 			{
-				FontString = string(class'KillChanceLib'.static.GetKillChanceFromOutcomes(kBreakdown, MitigatedOutcomes, kTarget)) $ "%";
+				if (bSequenceMetrics)
+					FontString = string(SequenceKillChance) $ "%";
+				else
+					FontString = string(class'KillChanceLib'.static.GetKillChanceFromOutcomes(kBreakdown, MitigatedOutcomes, kTarget)) $ "%";
 				FontString = class'UIUtilities_Text'.static.GetColoredText(FontString, class'ColorLib'.static.IndexToEUIState(get_SHOTHUD_COLOR_KILL_CHANCE()), , SlotOffsets[j].bAlignRight ? "right" : "left");
 				FontString = class'UIUtilities_Text'.static.AddFontInfo(FontString,false,true, , ValueFontSize);
 				SlotValues[j].SetPosition(SlotOffsets[j].OffsetX-(TEXTWIDTH*int(SlotOffsets[j].bAlignRight))+IndexToOffsetX(j),(AlignOffsetY(TacticalHUD, SlotOffsets[j].OffsetY)));
