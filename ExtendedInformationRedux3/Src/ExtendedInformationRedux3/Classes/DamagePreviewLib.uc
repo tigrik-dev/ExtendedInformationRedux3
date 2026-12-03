@@ -89,6 +89,7 @@ class DamagePreviewLib extends Object dependson(EI_DamagePreviewHelperAPI) imple
 `define INSERTTOBOTH(WEPDAM) DamageItem.Min=`MINDAM(`WEPDAM);	\\
 	DamageItem.Max=`MAXDAM(`WEPDAM);		\\
 	OriginalPierce+=`WEPDAM.Pierce;         \\
+	OriginalShred+=`WEPDAM.Shred;           \\
 	`INSERTDAMITEM(Normal, true);					\\
 	DamageItem.Min=`WEPDAM.Crit;			\\
 	DamageItem.Max=`WEPDAM.Crit;			\\
@@ -466,12 +467,13 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	local string AbilityName;
 
 	// Begin CHL Issue #1540 - variables for cover DR	
-	local int OriginalMitigation, OriginalPierce;
+	local int OriginalMitigation, OriginalPierce, OriginalShred;
 	local int AppliedMandatoryMitigationMin, AppliedMandatoryMitigationMax;
 	local int MinDamage, MaxDamage;
+	local int CritArmor, CritIgnoreShields, WeaponPierce, WeaponShred;
 	// End CHL Issue #1540
 
-	local int IgnoreArmor, IgnoreShields; // CHL Issue #1542
+	local int IgnoreShields; // CHL Issue #1542
 
 	`TRACE_ENTRY("TargetRef.ObjectID:" @ TargetRef.ObjectID $ ", bAsPrimaryTarget:" @ bAsPrimaryTarget);
 
@@ -673,6 +675,10 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		TestEffectParams.AbilityInputContext.PrimaryTarget = TargetRef;
 	}
 
+	// Preserve weapon-only values. Each rolled hit applies its own effect bonuses.
+	WeaponPierce = OriginalPierce;
+	WeaponShred = OriginalShred;
+
 	// Tigrik: Add missing damage modifiers. Account for CHL #923
 	ApplyPreDefaultDamageModifierEffects(History, SourceUnit, TargetUnit, AbilityState, TestEffectParams, DamageItem, DamageItemCrit, NormalDamage, CritDamage, WepDamEffect);
 
@@ -757,17 +763,14 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	ApplyPostDefaultDamageModifierEffects(History, SourceUnit, TargetUnit, AbilityState, TestEffectParams, DamageItem, DamageItemCrit, NormalDamage, CritDamage, WepDamEffect);
 
 	// Dalo: Start CHL Issue #1542
-	IgnoreArmor = WepDamEffect.bIgnoreArmor ? 1 : 0;
-	IgnoreShields = bDoesDamageIgnoreShields ? 1 : 0;
-	// Commented out pending the release of CHL PR #1571
-	//class'CHHelpers'.static.GetCDO().TriggerOverrideDefenseBypass(AppliedDamageTypes, IgnoreArmor, IgnoreShields, TestEffectParams, WepDamEffect);
-	`TRACE("Invoked TriggerOverrideDefenseBypass. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", Original Armor/Shield Ignores:" @ WepDamEffect.bIgnoreArmor $ "/" $ bDoesDamageIgnoreShields $ ", Overridden Ignores:" @ IgnoreArmor > 0 $ "/" $ IgnoreShields > 0);
-	bDoesDamageIgnoreShields = IgnoreShields > 0;
+	TestEffectParams.AbilityResultContext.HitResult = eHit_Success;
+	OriginalMitigation = GetPreviewArmor(TargetUnit, WepDamEffect, AppliedDamageTypes, bDoesDamageIgnoreShields, TestEffectParams, IgnoreShields);
+
 	// End CHL Issue #1542
 	
-	if (!bDoesDamageIgnoreShields)
+	if (IgnoreShields < 1)
 	{
-		`TRACE_IF("!bDoesDamageIgnoreShields");
+		`TRACE_IF("IgnoreShields < 1");
 		AllowsShield += NormalDamage.Max;
 	}
 
@@ -775,11 +778,10 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	CritMitigationDamage = CritDamage;
 
 	// Dalo: Begin CHL Issue #1540 - preview armor DR
-	if (TargetUnit != none && IgnoreArmor == 0)
-		OriginalMitigation = TargetUnit.GetArmorMitigationForUnitFlag();
-	if (OriginalMitigation > 0 && NormalDamage.Min > 0)
+	TestEffectParams.AbilityResultContext.HitResult = eHit_Crit;
+	CritArmor = GetPreviewArmor(TargetUnit, WepDamEffect, AppliedDamageTypes, bDoesDamageIgnoreShields, TestEffectParams, CritIgnoreShields);
+	if ((OriginalMitigation >= 0 || CritArmor >= 0) && NormalDamage.Max + Max(0, CritDamage.Max) > 0)
 	{
-		`TRACE_IF("Get_SHOW_MITIGATION() && TargetUnit != none && !bIgnoreArmor && NormalDamage.Min > 0");
 		// Dalo: The original mitigation (and original minimum mitigation, i.e. 0)
 		// are shared across both damage values, so can be initialized here.
 		AppliedMandatoryMitigationMin = 0;
@@ -791,12 +793,17 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		DamageItemCrit.Min = NormalDamage.Min + CritDamage.Min;
 		DamageItemCrit.Max = NormalDamage.Max + CritDamage.Max;
 
+		TestEffectParams.AbilityResultContext.HitResult = eHit_Success;
+		OriginalPierce = WeaponPierce;
+		OriginalShred = WeaponShred;
+		AddAttackerPierceAndShred(History, SourceUnit, Damageable(TargetUnit), AbilityState, TestEffectParams, OriginalPierce, OriginalShred);
 		MinDamage = DamageItem.Min;
 		MaxDamage = DamageItem.Max;	
 		`TRACE("First call to CalculateArmorMitigation. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", MinDamage:" @ MinDamage $ ", MaxDamage:" @ MaxDamage);
 		CalculateArmorMitigation(
 			OriginalMitigation, 
-			OriginalPierce, 
+			OriginalPierce,
+			OriginalShred,
 			AllowsShield,
 			TestEffectParams, 
 			WepDamEffect, 
@@ -811,13 +818,18 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		if(Get_SHOW_MITIGATION()) `INSERTDAMITEM_TOINDEX(Normal, 1);
 		`INSERTDAMITEM_TOINDEX(NormalMitigation, 1);
 
+		TestEffectParams.AbilityResultContext.HitResult = eHit_Crit;
+		OriginalPierce = WeaponPierce;
+		OriginalShred = WeaponShred;
+		AddAttackerPierceAndShred(History, SourceUnit, Damageable(TargetUnit), AbilityState, TestEffectParams, OriginalPierce, OriginalShred);
 		MinDamage = DamageItemCrit.Min;
 		MaxDamage = DamageItemCrit.Max;
 		`TRACE("Second call to CalculateArmorMitigation. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", MinDamage:" @ MinDamage $ ", MaxDamage:" @ MaxDamage);
 		CalculateArmorMitigation(
-			OriginalMitigation,
+			CritArmor,
 			OriginalPierce,
-			AllowsShield,
+			OriginalShred,
+			CritIgnoreShields < 1 ? MaxDamage : 0,
 			TestEffectParams,
 			WepDamEffect,
 			AppliedMandatoryMitigationMin,
@@ -841,8 +853,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	if (bBuildOutcomes)
 	{
 		AddWeaponEffectOutcomes(History, SourceUnit, TargetUnit, AbilityState, TestEffectParams, WepDamEffect,
-			RollDamage, RollSpread, RollCrit, PlusOneChances, Rupture, OriginalMitigation, OriginalPierce,
-			!bDoesDamageIgnoreShields, DisplayOutcomes, MitigatedOutcomes);
+			RollDamage, RollSpread, RollCrit, PlusOneChances, Rupture, AppliedDamageTypes, WeaponPierce, WeaponShred,
+			bDoesDamageIgnoreShields, DisplayOutcomes, MitigatedOutcomes);
 	}
 
 	`TRACE_EXIT("AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
@@ -887,27 +899,35 @@ static function AddDamageRollComponent(WeaponDamageValue Value, out int Damage, 
  * @param CritBonus   Damage added to each critical roll.
  * @param PlusOneChances   Independent +1 damage chances as integer percentages.
  * @param Rupture   Existing rupture damage bonus on the target.
- * @param Armor   Armor mitigation to use before accounting for pierce.
+ * @param AppliedDamageTypes   Damage types passed to the defense bypass hook.
  * @param BasePierce   Signed piercing before attacker effects and stats.
- * @param bAllowsShield   Whether this effect can damage shields.
+ * @param BaseShred   Weapon shred before attacker effects.
+ * @param bBypassShields   Whether the weapon or ammo bypasses shields.
  * @param DisplayOutcomes   Shot outcomes using the armor display setting.
  * @param MitigatedOutcomes   Shot outcomes with applicable armor mitigation, regardless of the display setting.
  */
 static function AddWeaponEffectOutcomes(XComGameStateHistory History, XComGameState_Unit SourceUnit, XComGameState_Unit TargetUnit,
 	XComGameState_Ability AbilityState, EffectAppliedData Params, X2Effect_ApplyWeaponDamage WepDamEffect,
-	int BaseDamage, int Spread, int CritBonus, const out array<int> PlusOneChances, int Rupture, int Armor, int BasePierce,
-	bool bAllowsShield, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes)
+	int BaseDamage, int Spread, int CritBonus, const out array<int> PlusOneChances, int Rupture, const out array<name> AppliedDamageTypes, int BasePierce, int BaseShred,
+	bool bBypassShields, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes)
 {
 	local array<DamageBreakdownOutcome> Rolls;
 	local ShotDamageOutcomes Unmitigated, Mitigated;
 	local DamageBreakdownOutcome Roll;
-	local int Damage, PostArmor, Pierce;
+	local int Damage, PostArmor, Pierce, Shred;
+	local int NormalArmor, CritArmor, GrazeArmor, IgnoreNormalShields, IgnoreCritShields, IgnoreGrazeShields;
 
 	class'DamageOutcomeLib'.static.BuildWeaponOutcomes(BaseDamage, Spread, PlusOneChances, Rolls);
 	`DEBUG("PLUSONE_INPUT: Ability=" @ AbilityState.GetMyFriendlyName() @ "BaseDamage=" @ BaseDamage @ "Spread=" @ Spread @ "PlusOneCount=" @ PlusOneChances.Length);
 	foreach PlusOneChances(Pierce)
 		`DEBUG("PLUSONE_CHANCE: " @ Pierce);
-	`DEBUG("PLUSONE_MITIGATION_INPUT: Armor=" @ Armor @ "BasePierce=" @ BasePierce @ "NegativePierceConsumesArmor=" @ (Armor > 0 && BasePierce < 0));
+	Params.AbilityResultContext.HitResult = eHit_Success;
+	NormalArmor = GetPreviewArmor(TargetUnit, WepDamEffect, AppliedDamageTypes, bBypassShields, Params, IgnoreNormalShields);
+	Params.AbilityResultContext.HitResult = eHit_Crit;
+	CritArmor = GetPreviewArmor(TargetUnit, WepDamEffect, AppliedDamageTypes, bBypassShields, Params, IgnoreCritShields);
+	Params.AbilityResultContext.HitResult = eHit_Graze;
+	GrazeArmor = GetPreviewArmor(TargetUnit, WepDamEffect, AppliedDamageTypes, bBypassShields, Params, IgnoreGrazeShields);
+	`DEBUG("PLUSONE_MITIGATION_INPUT: Armor=" @ NormalArmor @ "BasePierce=" @ BasePierce @ "NegativePierceConsumesArmor=" @ (NormalArmor > 0 && BasePierce < 0));
 	foreach Rolls(Roll)
 		`DEBUG("PLUSONE_ROLL: Damage=" @ Roll.Damage.Min @ "Chance=" @ Roll.Chance);
 
@@ -915,23 +935,26 @@ static function AddWeaponEffectOutcomes(XComGameStateHistory History, XComGameSt
 	{
 		Params.AbilityResultContext.HitResult = eHit_Success;
 		Pierce = BasePierce;
-		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min, Rupture, Pierce);
-		PostArmor = MitigateDamageRoll(Damage, Armor, Pierce, bAllowsShield, Params, WepDamEffect);
+		Shred = BaseShred;
+		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min, Rupture, Pierce, Shred);
+		PostArmor = MitigateDamageRoll(Damage, NormalArmor, Pierce, Shred, IgnoreNormalShields < 1, Params, WepDamEffect);
 		class'DamageOutcomeLib'.static.AddOutcome(Unmitigated.Normal, Damage, Roll.Chance, "Normal before armor");
 		class'DamageOutcomeLib'.static.AddOutcome(Mitigated.Normal, PostArmor, Roll.Chance, "Normal after armor");
 
 		Params.AbilityResultContext.HitResult = eHit_Crit;
 		Pierce = BasePierce;
-		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min + CritBonus, Rupture, Pierce);
-		PostArmor = MitigateDamageRoll(Damage, Armor, Pierce, bAllowsShield, Params, WepDamEffect);
+		Shred = BaseShred;
+		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min + CritBonus, Rupture, Pierce, Shred);
+		PostArmor = MitigateDamageRoll(Damage, CritArmor, Pierce, Shred, IgnoreCritShields < 1, Params, WepDamEffect);
 		class'DamageOutcomeLib'.static.AddOutcome(Unmitigated.Crit, Damage, Roll.Chance, "Crit before armor");
 		class'DamageOutcomeLib'.static.AddOutcome(Mitigated.Crit, PostArmor, Roll.Chance, "Crit after armor");
 
 		Params.AbilityResultContext.HitResult = eHit_Graze;
 		Pierce = BasePierce;
+		Shred = BaseShred;
 		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll,
-			int(float(Roll.Damage.Min) * WepDamEffect.GRAZE_DMG_MULT), Rupture, Pierce);
-		PostArmor = MitigateDamageRoll(Damage, Armor, Pierce, bAllowsShield, Params, WepDamEffect);
+			int(float(Roll.Damage.Min) * WepDamEffect.GRAZE_DMG_MULT), Rupture, Pierce, Shred);
+		PostArmor = MitigateDamageRoll(Damage, GrazeArmor, Pierce, Shred, IgnoreGrazeShields < 1, Params, WepDamEffect);
 		class'DamageOutcomeLib'.static.AddOutcome(Unmitigated.Graze, Damage, Roll.Chance, "Graze before armor");
 		class'DamageOutcomeLib'.static.AddOutcome(Mitigated.Graze, PostArmor, Roll.Chance, "Graze after armor");
 	}
@@ -962,6 +985,25 @@ static function LogOutcomeList(string Label, const out array<DamageBreakdownOutc
 		`DEBUG(Label @ "Damage=" @ Outcome.Damage.Min @ "Chance=" @ Outcome.Chance);
 }
 
+/** Resolves Highlander's armor and shield bypass overrides for one hit result.
+ * Returns -1 when armor processing is bypassed or the target is not a unit.
+ */
+static function int GetPreviewArmor(XComGameState_Unit TargetUnit, X2Effect_ApplyWeaponDamage WepDamEffect,
+	const out array<name> AppliedDamageTypes, bool bBypassShields, EffectAppliedData TestEffectParams, out int IgnoreShields)
+{
+	local int IgnoreArmor;
+
+	IgnoreArmor = WepDamEffect.bIgnoreArmor ? 1 : 0;
+	IgnoreShields = bBypassShields ? 1 : 0;
+	if (Function'XComGame.CHHelpers.TriggerOverrideDefenseBypass' != none)
+	{
+		class'CHHelpers'.static.GetCDO().TriggerOverrideDefenseBypass(AppliedDamageTypes, IgnoreArmor, IgnoreShields, TestEffectParams, WepDamEffect);
+	}
+	if (TargetUnit == none || IgnoreArmor > 0)
+		return -1;
+	return TargetUnit.GetArmorMitigationForUnitFlag();
+}
+
 /**
  * Gets post-armor damage for a single roll by applying the existing armor
  * preview calculation to a range with identical endpoints.
@@ -969,16 +1011,17 @@ static function LogOutcomeList(string Label, const out array<DamageBreakdownOutc
  * @param Damage   Damage before armor mitigation.
  * @param Armor   Armor mitigation before pierce.
  * @param Pierce   Signed piercing for this roll.
+ * @param Shred   Shred passed to the armor mitigation hook.
  * @param bAllowsShield   Whether this roll can damage shields.
  * @param Params   Preview context including the roll's hit result.
  * @param WepDamEffect   Weapon damage effect associated with the ability.
  * @return int   Damage remaining after armor mitigation.
  */
-static function int MitigateDamageRoll(int Damage, int Armor, int Pierce, bool bAllowsShield, EffectAppliedData Params, X2Effect_ApplyWeaponDamage WepDamEffect)
+static function int MitigateDamageRoll(int Damage, int Armor, int Pierce, int Shred, bool bAllowsShield, EffectAppliedData Params, X2Effect_ApplyWeaponDamage WepDamEffect)
 {
 	local int NetMin, NetMax, MandatoryMin, MandatoryMax;
 
-	if (Damage <= 0 || Armor <= 0)
+	if (Damage <= 0 || Armor < 0)
 	{
 		`TRACE("OUTCOME_ARMOR: Skipped. HitResult=" @ Params.AbilityResultContext.HitResult @ "Damage=" @ Damage @ "Armor=" @ Armor @ "Pierce=" @ Pierce);
 		return Damage;
@@ -986,10 +1029,39 @@ static function int MitigateDamageRoll(int Damage, int Armor, int Pierce, bool b
 
 	NetMin = Damage;
 	NetMax = Damage;
-	CalculateArmorMitigation(Armor, Pierce, bAllowsShield ? Damage : 0, Params, WepDamEffect, MandatoryMin, MandatoryMax, NetMin, NetMax);
+	CalculateArmorMitigation(Armor, Pierce, Shred, bAllowsShield ? Damage : 0, Params, WepDamEffect, MandatoryMin, MandatoryMax, NetMin, NetMax);
 	// The range helper returns a signed adjustment, not the remaining damage.
 	`DEBUG("PLUSONE_ARMOR_ROLL: HitResult=" @ Params.AbilityResultContext.HitResult @ "RawDamage=" @ Damage @ "Armor=" @ Armor @ "Pierce=" @ Pierce @ "AllowsShield=" @ bAllowsShield @ "NetArmorAdjustment=" @ NetMin @ "FinalDamage=" @ (Damage + NetMin));
 	return Damage + NetMin;
+}
+
+/** Adds attacker's armor piercing and both shred bonuses in the current hit context. */
+static function AddAttackerPierceAndShred(XComGameStateHistory History, XComGameState_Unit SourceUnit, Damageable Target,
+	XComGameState_Ability AbilityState, const out EffectAppliedData Params, out int Pierce, out int Shred)
+{
+	local StateObjectReference EffectRef;
+	local XComGameState_Effect EffectState;
+	local X2Effect_Persistent EffectTemplate;
+	local int UnconditionalShred;
+
+	if (SourceUnit == none)
+		return;
+	Pierce += int(SourceUnit.GetCurrentStat(eStat_ArmorPiercing));
+	foreach SourceUnit.AffectedByEffects(EffectRef)
+	{
+		EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+		EffectTemplate = EffectState.GetX2Effect();
+		Pierce += EffectTemplate.GetExtraArmorPiercing(EffectState, SourceUnit, Target, AbilityState, Params);
+		Shred += EffectTemplate.GetExtraShredValue(EffectState, SourceUnit, Target, AbilityState, Params);
+	}
+	UnconditionalShred = Shred;
+	foreach SourceUnit.AffectedByEffects(EffectRef)
+	{
+		EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+		EffectTemplate = EffectState.GetX2Effect();
+		Shred += EffectTemplate.GetConditionalExtraShredValue(UnconditionalShred, EffectState, SourceUnit, Target, AbilityState, Params);
+	}
+	`TRACE("OUTCOME_ARMOR_INPUT: HitResult=" @ Params.AbilityResultContext.HitResult @ "Pierce=" @ Pierce @ "Shred=" @ Shred);
 }
 
 /**
@@ -1011,14 +1083,14 @@ static function int MitigateDamageRoll(int Damage, int Armor, int Pierce, bool b
  */
 static function int ApplyRolledDamageModifiers(XComGameStateHistory History, XComGameState_Unit SourceUnit, XComGameState_Unit TargetUnit,
 	XComGameState_Ability AbilityState, const out EffectAppliedData Params, X2Effect_ApplyWeaponDamage WepDamEffect,
-	DamageBreakdownOutcome Roll, int Damage, int Rupture, out int Pierce)
+	DamageBreakdownOutcome Roll, int Damage, int Rupture, out int Pierce, out int Shred)
 {
 	local StateObjectReference EffectRef;
 	local XComGameState_Effect EffectState;
 	local X2Effect_Persistent EffectTemplate;
 	local Damageable Target;
 	local float CurrentDamage, FractionalModifier;
-	local int BaseDefenseDelta, IntegerModifier, StageDamage, ExtraPierce;
+	local int BaseDefenseDelta, IntegerModifier, StageDamage;
 	local bool bTrace;
 
 	bTrace = class'EIR_Logger'.default.bEnableTrace;
@@ -1091,15 +1163,8 @@ static function int ApplyRolledDamageModifiers(XComGameStateHistory History, XCo
 		if (bTrace)
 			TraceRollModifier("GetAttackingDamageModifier_CH", EffectTemplate, Damage, IntegerModifier);
 		Damage += IntegerModifier;
-		ExtraPierce = EffectTemplate.GetExtraArmorPiercing(EffectState, SourceUnit, Target, AbilityState, Params);
-		Pierce += ExtraPierce;
-		if (bTrace)
-			`TRACE("OUTCOME_MODIFIER: GetExtraArmorPiercing. Effect=" @ EffectTemplate.EffectName @ "Delta=" @ ExtraPierce @ "PierceAfter=" @ Pierce);
 	}
-	ExtraPierce = int(SourceUnit.GetCurrentStat(eStat_ArmorPiercing));
-	Pierce += ExtraPierce;
-	if (bTrace)
-		`TRACE("OUTCOME_MODIFIER_STAGE: Source armor piercing stat. Delta=" @ ExtraPierce @ "PierceAfter=" @ Pierce);
+	AddAttackerPierceAndShred(History, SourceUnit, Target, AbilityState, Params, Pierce, Shred);
 	if (TargetUnit != none)
 	{
 		foreach TargetUnit.AffectedByEffects(EffectRef)
@@ -1175,6 +1240,7 @@ static function TraceRollModifier(string Hook, X2Effect_Persistent EffectTemplat
  *
  * @param OriginalMitigation			How much unmodified armor the unit had before we started calculating.
  * @param OriginalPierce				How much piercing the attack had before we started calculating.
+ * @param OriginalShred					How much shred the attack had before we started calculating.
  * @param AllowsShield					How much shield damage the attack is allowed to deal, required by the CHL helper for issue #743
  * @param TestEffectParams				Effect application context, including hit result state.
  * @param WepDamEffect					Weapon damage effect context (passed to CHL callback; may be unused).
@@ -1185,7 +1251,8 @@ static function TraceRollModifier(string Hook, X2Effect_Persistent EffectTemplat
  */
 static function CalculateArmorMitigation(
 	int OriginalMitigation, 
-	int OriginalPierce, 
+	int OriginalPierce,
+	int OriginalShred,
 	int AllowsShield,
 	EffectAppliedData TestEffectParams, 
 	X2Effect_ApplyWeaponDamage WepDamEffect,
@@ -1203,65 +1270,89 @@ static function CalculateArmorMitigation(
 	local int MinPierce, MaxPierce;
 	local int MinMitigation, MaxMitigation;
 	local int MinMandatoryMitigation, MaxMandatoryMitigation;
+	local int MinShred, MaxShred;
 	local int NetMitigationMin, NetMitigationMax;
+
+	// A bypassed hit context contributes no armor adjustment to the range.
+	if (OriginalMitigation < 0)
+	{
+		MinDamage = 0;
+		MaxDamage = 0;
+		return;
+	}
 
 	// Init the WDVs so the helper can correctly calculate how much damage was prevented.
 	MinDamagePreview.Damage = MinDamage;
 	MaxDamagePreview.Damage = MaxDamage;
 
-	// Get adjusted mitigation, piercing, and minimum mitigation
+	// Get adjusted mitigation, piercing, shred, and minimum mitigation
 	// for the attack's minimum damage.
 	MinMitigation = OriginalMitigation;
 	MinPierce = OriginalPierce;
 	MinMandatoryMitigation = 0;
-	// Commented out pending the release of CHL PR #1567.
-	/*class'CHHelpers'.static.GetCDO().TriggerAdjustArmorMitigation(
-		MinDamage,
-		MinMitigation,
-		MinPierce,
-		MinMandatoryMitigation, // Starts at 0
-		TestEffectParams,
-		WepDamEffect,
-		// Tells the event handlers that this is a minimum damage preview.
-		// (The absence of a game state tells them it's *a* damage preview.)
-		true
-	);*/
+	MinShred = OriginalShred;
+	if (Function'XComGame.CHHelpers.TriggerAdjustArmorMitigation' != none)
+	{
+		class'CHHelpers'.static.GetCDO().TriggerAdjustArmorMitigation(
+			MinDamage,
+			MinMitigation,
+			MinPierce,
+			MinMandatoryMitigation, // Starts at 0
+			MinShred,
+			TestEffectParams,
+			WepDamEffect,
+			// Tells the event handlers that this is a minimum damage preview.
+			// (The absence of a game state tells them it's *a* damage preview.)
+			true
+		);
+	}
 	MinDamagePreview.Spread = MinMitigation;
 	MinDamagePreview.Pierce = MinPierce;
 	MinDamagePreview.PlusOne = MinMandatoryMitigation - AppliedMandatoryMitigationMin;
+	MinDamagePreview.Shred = MinShred;
 	
 	// Now do the same for the attack's maximum damage.
 	MaxMitigation = OriginalMitigation;
 	MaxPierce = OriginalPierce;
 	MaxMandatoryMitigation = 0;
-	// Commented out pending the release of CHL PR #1567.
-	/*class'CHHelpers'.static.GetCDO().TriggerAdjustArmorMitigation(
-		MaxDamage,
-		MaxMitigation,
-		MaxPierce,
-		MaxMandatoryMitigation, // Starts at 0
-		TestEffectParams,
-		WepDamEffect
-	);*/
+	MaxShred = OriginalShred;
+	if (Function'XComGame.CHHelpers.TriggerAdjustArmorMitigation' != none)
+	{
+		class'CHHelpers'.static.GetCDO().TriggerAdjustArmorMitigation(
+			MaxDamage,
+			MaxMitigation,
+			MaxPierce,
+			MaxMandatoryMitigation, // Starts at 0
+			MaxShred,
+			TestEffectParams,
+			WepDamEffect
+		);
+	}
 	MaxDamagePreview.Spread = MaxMitigation;
 	MaxDamagePreview.Pierce = MaxPierce;
-	MaxDamagePreview.PlusOne = MaxMandatoryMitigation - AppliedMandatoryMitigationMax;	
+	MaxDamagePreview.PlusOne = MaxMandatoryMitigation - AppliedMandatoryMitigationMax;
+	MaxDamagePreview.Shred = MaxShred;
 
 	// Now that we're done adjusting the raw values, let's crunch them into real-(game)-world outcomes!
 	`TRACE("About to call CalculateMitigatedDamagePreview. Min/MaxMitigation:" @ MinMitigation $ "/" $ MaxMitigation $ ", Min/MaxMandatoryMitigation:" @ MinDamagePreview.PlusOne $ "/" $ MaxDamagePreview.PlusOne $ ", Min/MaxDamage:" @ MinDamage $ "/" $ MaxDamage);
-	// Go back to using CHHelpers when CHL PR #1567 is released,
-	// to avoid code duplication and all that stuff.
-	CalculateMitigatedDamagePreview(
-	//class'CHHelpers'.static.CalculateMitigatedDamagePreview(
-		TestEffectParams.TargetStateObjectRef,
-		MinDamagePreview,
-		MaxDamagePreview,
-		AllowsShield,
-		MinDamage,
-		MaxDamage,
-		NetMitigationMin,
-		NetMitigationMax
-	);
+	if (Function'XComGame.CHHelpers.CalculateMitigatedDamagePreview' != none)
+	{
+		class'CHHelpers'.static.CalculateMitigatedDamagePreview(
+			TestEffectParams.TargetStateObjectRef,
+			MinDamagePreview,
+			MaxDamagePreview,
+			AllowsShield,
+			MinDamage,
+			MaxDamage,
+			NetMitigationMin,
+			NetMitigationMax
+		);
+	}
+	else
+	{
+		CalculateMitigatedDamagePreview(TestEffectParams.TargetStateObjectRef, MinDamagePreview, MaxDamagePreview,
+			AllowsShield, MinDamage, MaxDamage, NetMitigationMin, NetMitigationMax);
+	}
 
 	// ... And prepare our output data!
 	AppliedMandatoryMitigationMin += min(MinMandatoryMitigation, abs(NetMitigationMin));
@@ -1732,7 +1823,7 @@ static function string DamageInfoToString(DamageInfo Info)
 	return "{Label=\"" $ Info.Label $ "\", Min=" $ string(Info.Min) $ ", Max=" $ string(Info.Max) $ "}";
 }
 
-// TODO: Delete this function when CHL PR #1567 is released
+// Compatibility implementation for Highlander versions without the shared preview helper.
 // Helper function to calculate mitigated damage for ShotWings/ShotHUD.
 // Quick reminder: Spread holds mitigation, PlusOne holds minimum mitigation. 
 static simulated function CalculateMitigatedDamagePreview(StateObjectReference Target, WeaponDamageValue MinDamageValue, WeaponDamageValue MaxDamageValue, int AllowsShield, out int MinDamage, out int MaxDamage, out int NetMitigationMin, out int NetMitigationMax)
