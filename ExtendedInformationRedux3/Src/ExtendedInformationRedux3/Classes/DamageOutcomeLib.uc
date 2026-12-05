@@ -90,18 +90,21 @@ static function BuildUniformOutcomes(int MinDamage, int MaxDamage, out array<Dam
  * @param Damage   Exact damage value.
  * @param Chance   Probability weight as a fraction.
  * @param TraceContext   Optional label printed when a merge is traced.
+ * @param bInstantKill   Whether this outcome is a guaranteed kill independent of damage.
  */
-static function AddOutcome(out array<DamageBreakdownOutcome> Outcomes, int Damage, float Chance, optional string TraceContext)
+static function AddOutcome(out array<DamageBreakdownOutcome> Outcomes, int Damage, float Chance, optional string TraceContext, optional bool bInstantKill)
 {
 	local int Index;
 	local DamageBreakdownOutcome Outcome;
 
 	if (Chance <= 0.0)
 		return;
+	if (bInstantKill)
+		Damage = 0;
 
 	for (Index = 0; Index < Outcomes.Length; ++Index)
 	{
-		if (Outcomes[Index].Damage.Min == Damage)
+		if (Outcomes[Index].Damage.Min == Damage && Outcomes[Index].bInstantKill == bInstantKill)
 		{
 			if (TraceContext != "" && class'EIR_Logger'.default.bEnableTrace)
 			{
@@ -116,6 +119,7 @@ static function AddOutcome(out array<DamageBreakdownOutcome> Outcomes, int Damag
 	Outcome.Damage.Min = Damage;
 	Outcome.Damage.Max = Damage;
 	Outcome.Chance = Chance;
+	Outcome.bInstantKill = bInstantKill;
 	Outcomes.AddItem(Outcome);
 }
 
@@ -142,7 +146,7 @@ static function AddIndependentOutcomes(out array<DamageBreakdownOutcome> Total, 
 	foreach Total(A)
 	{
 		foreach Added(B)
-			AddOutcome(Combined, A.Damage.Min + B.Damage.Min, A.Chance * B.Chance);
+			AddOutcome(Combined, A.Damage.Min + B.Damage.Min, A.Chance * B.Chance, , A.bInstantKill || B.bInstantKill);
 	}
 	Total = Combined;
 }
@@ -254,7 +258,7 @@ static function float ChanceToReachDamage(const out array<DamageBreakdownOutcome
 	bDebug = DebugHitType != "" && class'EIR_Logger'.default.bEnableDebug;
 	foreach Outcomes(Outcome)
 	{
-		bLethal = Outcome.Damage.Min >= RequiredDamage;
+		bLethal = Outcome.bInstantKill || Outcome.Damage.Min >= RequiredDamage;
 		LethalWeight = bLethal ? Outcome.Chance : 0.0;
 		Weight += Outcome.Chance;
 		Kills += LethalWeight;
@@ -262,7 +266,8 @@ static function float ChanceToReachDamage(const out array<DamageBreakdownOutcome
 		{
 			`DEBUG("Kill Chance outcome [" $ DebugHitType $ "]: MitigatedDamage=" $ Outcome.Damage.Min
 				@ "RollChance=" $ (Outcome.Chance * 100.0) $ "%"
-				@ "TargetHP=" $ RequiredDamage @ "Lethal=" $ (bLethal ? "yes" : "no") @ "LethalWeight=" $ LethalWeight);
+				@ "TargetHP=" $ RequiredDamage @ "Lethal=" $ (bLethal ? "yes" : "no") @ "LethalWeight=" $ LethalWeight
+				@ "InstantKill=" $ Outcome.bInstantKill);
 		}
 	}
 	if (Weight <= 0.0)

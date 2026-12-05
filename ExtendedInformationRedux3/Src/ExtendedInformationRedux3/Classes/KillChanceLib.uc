@@ -5,9 +5,116 @@
  * remaining HP. The HUD uses armor-mitigated outcome distributions.
  * Range-based helpers are also available for callers that only have endpoints.
  */
-class KillChanceLib extends Object dependson(EI_DamagePreviewHelperAPI);
+class KillChanceLib extends Object config(ShotHUD) dependson(EI_DamagePreviewHelperAPI, X2Effect_Sustain);
 
 `include(ExtendedInformationRedux3\Src\ExtendedInformationRedux3\EIR_LoggerMacros.uci)
+
+struct SustainPreview
+{
+	var float TargetHP;
+	var int TriggerChance;
+	var int OverkillPenalty;
+};
+
+var config array<SustainTriggerUnitCheck> SustainLWOverkillPenalties;
+
+/** Reads the target's unused, active Sustain effect and its preview rules. */
+static function SustainPreview GetSustainPreview(XComGameState_Unit Target)
+{
+	local SustainPreview Preview;
+	local XComGameState_Effect EffectState;
+	local X2Effect_Sustain Effect;
+	local UnitValue Used;
+	local int Index;
+
+	Preview.TargetHP = Target.GetCurrentStat(eStat_HP);
+	if (!Target.IsAbleToAct(true) || (Target.GetUnitValue('SustainUsed', Used) && Used.fValue > 0)
+		|| (`CHEATMGR != none && `CHEATMGR.bSkipPreDeathCheckEffects)
+		|| class'X2AbilityTemplateManager'.default.PreDeathCheckEffects.Find('Sustain') == INDEX_NONE)
+		return Preview;
+	EffectState = Target.GetUnitAffectedByEffectState('Sustain');
+	if (EffectState == none)
+		return Preview;
+	Effect = X2Effect_Sustain(EffectState.GetX2Effect());
+	if (Effect == none)
+		return Preview;
+
+	if (Effect.Class.Name == 'X2Effect_Sustain_LW')
+	{
+		Preview.TriggerChance = 100;
+		Index = default.SustainLWOverkillPenalties.Find('UnitType', Target.GetMyTemplateName());
+		if (Index != INDEX_NONE)
+			Preview.OverkillPenalty = default.SustainLWOverkillPenalties[Index].PercentChance;
+	}
+	else if (Effect.Class == class'X2Effect_Sustain')
+	{
+		Index = class'X2Effect_Sustain'.default.SUSTAINTRIGGERUNITCHECK_ARRAY.Find('UnitType', Target.GetMyTemplateName());
+		Preview.TriggerChance = Index == INDEX_NONE ? 100 : Clamp(class'X2Effect_Sustain'.default.SUSTAINTRIGGERUNITCHECK_ARRAY[Index].PercentChance, 0, 100);
+	}
+	`DEBUG("SUSTAIN_PREVIEW" @ Target.GetMyTemplateName() @ Effect.Class.Name @ "TriggerChance%=" @ Preview.TriggerChance
+		@ "PenaltyPerOverkill%=" @ Preview.OverkillPenalty);
+	return Preview;
+}
+
+/** Returns the probability that Sustain prevents a lethal damage roll from killing. */
+static function float ChanceToSustain(const out SustainPreview Preview, int Damage)
+{
+	return Clamp(int(Preview.TriggerChance - Preview.OverkillPenalty * (Damage - Preview.TargetHP)), 0, 100) / 100.0;
+}
+
+/** Sums lethal outcome weights after accounting for the target's chance to Sustain. */
+static function float ChanceToKillFromRolls(const out array<DamageBreakdownOutcome> Outcomes,
+	const out SustainPreview Preview, string Label)
+{
+	local DamageBreakdownOutcome Outcome;
+	local float Weight, KillWeight, ProcChance;
+
+	if (Preview.TriggerChance == 0)
+		return class'DamageOutcomeLib'.static.ChanceToReachDamage(Outcomes, Preview.TargetHP, Label);
+
+	foreach Outcomes(Outcome)
+	{
+		Weight += Outcome.Chance;
+		if (Outcome.bInstantKill)
+		{
+			KillWeight += Outcome.Chance;
+			`DEBUG("REPEATER_KILL" @ Label @ "RollWeight=" @ Outcome.Chance);
+			continue;
+		}
+		if (Outcome.Damage.Min < Preview.TargetHP)
+			continue;
+		ProcChance = ChanceToSustain(Preview, Outcome.Damage.Min);
+		KillWeight += Outcome.Chance * (1.0 - ProcChance);
+		`DEBUG("SUSTAIN_ROLL" @ Label @ "Damage=" @ Outcome.Damage.Min @ "Overkill=" @ (Outcome.Damage.Min - Preview.TargetHP)
+			@ "RollWeight=" @ Outcome.Chance @ "SustainChance=" @ ProcChance);
+	}
+	return Weight > 0.0 ? KillWeight / Weight : 0.0;
+}
+
+/** Checks the common case where all applicable weapon hits ignore Sustain. */
+static function bool BypassesSustain(XComGameState_Ability Ability, optional bool bAdditionalTarget)
+{
+	local X2AbilityTemplate Template;
+	local array<X2Effect> Effects;
+	local X2Effect Effect;
+	local X2Effect_ApplyWeaponDamage DamageEffect;
+	local bool bFoundDamage;
+
+	if (Ability == none)
+		return false;
+	Template = Ability.GetMyTemplate();
+	Effects = bAdditionalTarget ? Template.AbilityMultiTargetEffects : Template.AbilityTargetEffects;
+	foreach Effects(Effect)
+	{
+		DamageEffect = X2Effect_ApplyWeaponDamage(Effect);
+		if (DamageEffect == none || !DamageEffect.bApplyOnHit)
+			continue;
+		if (!DamageEffect.bBypassSustainEffects)
+			return false;
+		bFoundDamage = true;
+	}
+	return bFoundDamage;
+}
 
 static function int GetKillChance(ShotBreakdown kBreakdown, DamageBreakdown NormalDamage, DamageBreakdown CritDamage, AvailableTarget kTarget)
 {
@@ -195,11 +302,14 @@ static function float GetGrazeKillProbability(int MinDamage, int MaxDamage, int 
  * @param Breakdown   Shot result probabilities as percentages.
  * @param Outcomes    Armor-mitigated normal, critical, and graze distributions.
  * @param Target      Target whose primary unit supplies the HP threshold.
+ * @param ActivationChance   Probability that the damaging strike takes place.
  * @return int        Rounded kill percentage, or zero if no target unit is found.
  */
-static function int GetKillChanceFromOutcomes(ShotBreakdown Breakdown, const out ShotDamageOutcomes Outcomes, AvailableTarget Target)
+static function int GetKillChanceFromOutcomes(ShotBreakdown Breakdown, const out ShotDamageOutcomes Outcomes, AvailableTarget Target,
+	optional float ActivationChance = 1.0, optional XComGameState_Ability Ability)
 {
 	local XComGameState_Unit UnitState;
+	local SustainPreview Sustain;
 	local float TargetHP, Percentage, HitDamageChance, CritDamageChance, GrazeDamageChance;
 	local float HitContribution, CritContribution, GrazeContribution;
 	local int RoundedPercentage;
@@ -209,22 +319,30 @@ static function int GetKillChanceFromOutcomes(ShotBreakdown Breakdown, const out
 		return 0;
 
 	TargetHP = UnitState.GetCurrentStat(eStat_HP);
+	Sustain = GetSustainPreview(UnitState);
+	if (Sustain.TriggerChance > 0 && BypassesSustain(Ability))
+		Sustain.TriggerChance = 0;
 	`DEBUG("======== Kill Chance from Mitigated Outcomes ========");
 	`DEBUG("Target HP remaining:" @ TargetHP @ "| A roll is lethal when mitigated damage >= target HP.");
 	`DEBUG("RollChance is conditional on the hit type. Only lethal rolls contribute to lethal roll weight.");
-	HitDamageChance = class'DamageOutcomeLib'.static.ChanceToReachDamage(Outcomes.Normal, TargetHP, "Normal hit");
-	CritDamageChance = class'DamageOutcomeLib'.static.ChanceToReachDamage(Outcomes.Crit, TargetHP, "Crit");
-	GrazeDamageChance = class'DamageOutcomeLib'.static.ChanceToReachDamage(Outcomes.Graze, TargetHP, "Graze");
+	HitDamageChance = ChanceToKillFromRolls(Outcomes.Normal, Sustain, "Normal hit");
+	CritDamageChance = ChanceToKillFromRolls(Outcomes.Crit, Sustain, "Crit");
+	GrazeDamageChance = ChanceToKillFromRolls(Outcomes.Graze, Sustain, "Graze");
 	HitContribution = Breakdown.ResultTable[eHit_Success] * HitDamageChance;
 	CritContribution = Breakdown.ResultTable[eHit_Crit] * CritDamageChance;
 	GrazeContribution = Breakdown.ResultTable[eHit_Graze] * GrazeDamageChance;
 	Percentage = HitContribution + CritContribution + GrazeContribution;
-	RoundedPercentage = class'PercentageLib'.static.RoundPercentage(Percentage);
 	`DEBUG("Normal hit contribution:" @ Breakdown.ResultTable[eHit_Success] $ "%" @ "*" @ HitDamageChance @ "=" @ HitContribution @ "percentage points");
 	`DEBUG("Crit contribution:" @ Breakdown.ResultTable[eHit_Crit] $ "%" @ "*" @ CritDamageChance @ "=" @ CritContribution @ "percentage points");
 	`DEBUG("Graze contribution:" @ Breakdown.ResultTable[eHit_Graze] $ "%" @ "*" @ GrazeDamageChance @ "=" @ GrazeContribution @ "percentage points");
 	`DEBUG("KillChance = HitRollChance*HitDamageChance + CritRollChance*CritDamageChance + GrazeRollChance*GrazeDamageChance");
 	`DEBUG("KillChance = (" $ Breakdown.ResultTable[eHit_Success] @ "*" @ HitDamageChance @ ") + (" @ Breakdown.ResultTable[eHit_Crit] @ "*" @ CritDamageChance @ ") + (" @ Breakdown.ResultTable[eHit_Graze] @ "*" @ GrazeDamageChance @ ") =" @ Percentage $ "%");
+	if (ActivationChance < 1.0)
+	{
+		`DEBUG("Kill Chance including chance to reach strike =" @ Percentage $ "%" @ "*" @ ActivationChance @ "=" @ (Percentage * ActivationChance) $ "%");
+		Percentage *= ActivationChance;
+	}
+	RoundedPercentage = class'PercentageLib'.static.RoundPercentage(Percentage);
 	`DEBUG("Rounded Kill Chance:" @ RoundedPercentage $ "%");
 	`DEBUG("======================================================");
 	return RoundedPercentage;

@@ -32,6 +32,7 @@ struct DamageBreakdownOutcome
 {
 	var DamageBreakdown Damage;
 	var float Chance;
+	var bool bInstantKill;
 };
 
 /**

@@ -156,9 +156,11 @@ static function float GetAvgGraze(int MinDamage, int MaxDamage)
  *
  * @param Breakdown   Shot result probabilities as percentages.
  * @param Outcomes    Normal, critical, and graze distributions selected for display.
+ * @param ActivationChance   Probability that the damaging strike takes place.
  * @return float      Expected damage before HUD formatting.
  */
-static function float GetExpectedDamageFromOutcomes(ShotBreakdown Breakdown, const out ShotDamageOutcomes Outcomes)
+static function float GetExpectedDamageFromOutcomes(ShotBreakdown Breakdown, const out ShotDamageOutcomes Outcomes,
+	optional float ActivationChance = 1.0)
 {
 	local float NormalMean, CritMean, GrazeMean, ExpectedDamage;
 	local float HitContribution, CritContribution, GrazeContribution;
@@ -177,6 +179,11 @@ static function float GetExpectedDamageFromOutcomes(ShotBreakdown Breakdown, con
 	`DEBUG("Graze contribution:" @ Breakdown.ResultTable[eHit_Graze] $ "%" @ "*" @ GrazeMean @ "=" @ GrazeContribution);
 	`DEBUG("Expected = (HitChance * NormalMean + CritChance * CritMean + GrazeChance * GrazeMean) / 100");
 	`DEBUG("Expected = (" $ Breakdown.ResultTable[eHit_Success] @ "*" @ NormalMean @ "+" @ Breakdown.ResultTable[eHit_Crit] @ "*" @ CritMean @ "+" @ Breakdown.ResultTable[eHit_Graze] @ "*" @ GrazeMean @ ") / 100 =" @ ExpectedDamage);
+	if (ActivationChance < 1.0)
+	{
+		`DEBUG("Expected including chance to reach strike =" @ ExpectedDamage @ "*" @ ActivationChance @ "=" @ (ExpectedDamage * ActivationChance));
+		ExpectedDamage *= ActivationChance;
+	}
 	`DEBUG("===============================================");
 	return ExpectedDamage;
 }

@@ -29,7 +29,7 @@ var localized string SOLDIER_LOST_BONUS;
  *
  * @return int         Final hit chance after adjustments
  */
-static function int GetShotBreakdownDiffAdjust(XComGameState_Ability kAbility, AvailableTarget kTarget, optional out ShotBreakdown kBreakdown, optional out int DiffAdjust)
+static function int GetShotBreakdownDiffAdjust(XComGameState_Ability kAbility, AvailableTarget kTarget, optional out ShotBreakdown kBreakdown, optional out int DiffAdjust, optional X2AbilityToHitCalc_StandardAim PreviewAim)
 {
 	local int HitChance;
 	local X2AbilityToHitCalc_StandardAim HitCalcStandard;
@@ -38,9 +38,16 @@ static function int GetShotBreakdownDiffAdjust(XComGameState_Ability kAbility, A
 
 	`TRACE_ENTRY("");
 
-	HitChance = kAbility.GetShotBreakdown(kTarget, kBreakdown);
-	
-	HitCalcStandard=X2AbilityToHitCalc_StandardAim(kAbility.GetMyTemplate().AbilityToHitCalc);
+	if (PreviewAim != none)
+	{
+		HitCalcStandard = PreviewAim;
+		HitChance = PreviewAim.GetShotBreakdown(kAbility, kTarget, kBreakdown);
+	}
+	else
+	{
+		HitCalcStandard = X2AbilityToHitCalc_StandardAim(kAbility.GetMyTemplate().AbilityToHitCalc);
+		HitChance = kAbility.GetShotBreakdown(kTarget, kBreakdown);
+	}
 	History=`XCOMHISTORY;
 	UnitState = XComGameState_Unit(History.GetGameStateForObjectID(kAbility.OwnerStateObject.ObjectID));
 

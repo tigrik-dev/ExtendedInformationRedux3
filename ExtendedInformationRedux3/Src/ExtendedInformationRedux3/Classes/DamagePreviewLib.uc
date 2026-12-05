@@ -262,8 +262,10 @@ function NormalAbilityDamagePreview(XComGameState_Ability AbilityState, StateObj
  * @param DisplayOutcomes   Shot outcomes using the armor display setting.
  * @param MitigatedOutcomes   Shot outcomes with applicable armor mitigation, regardless of the display setting.
  * @param bBuildOutcomes   Whether to build probability distributions as well as ranges.
+ * @param bSingleStrike    Whether to skip adding the other shots in a burst.
+ * @param bAdditionalTarget Whether to use the ability's multi-target effects on TargetRef.
  */
-static function NormalAbilityDamagePreviewWithOutcomes(XComGameState_Ability AbilityState, StateObjectReference TargetRef, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out DamageBreakdown NormalMitigationDamage, out DamageBreakdown CritMitigationDamage, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes, bool bBuildOutcomes)
+static function NormalAbilityDamagePreviewWithOutcomes(XComGameState_Ability AbilityState, StateObjectReference TargetRef, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out DamageBreakdown NormalMitigationDamage, out DamageBreakdown CritMitigationDamage, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes, bool bBuildOutcomes, optional bool bSingleStrike, optional bool bAdditionalTarget, optional XComGameState_Unit PreviewAttacker, optional X2Effect_Persistent PreviewAttackerEffect, optional int PreviewHitChance)
 {
 	local X2AbilityTemplate AbilityTemplate;
 	local X2AbilityMultiTarget_BurstFire BurstFire;
@@ -273,6 +275,9 @@ static function NormalAbilityDamagePreviewWithOutcomes(XComGameState_Ability Abi
 	local Damageable DamageableTarget;
 	local int i, Rupture;
 	local bool bAsPrimaryTarget;
+	local AvailableTarget PreviewTarget;
+	local ShotBreakdown PreviewBreakdown;
+	local int CalculatedHitChance;
 	local DamageModifierInfo DamageModInfo;
 	local X2Effect Effect;
 	local DamageInfo DamageItem, BalanceItem;
@@ -298,7 +303,10 @@ static function NormalAbilityDamagePreviewWithOutcomes(XComGameState_Ability Abi
 	if (TargetRef.ObjectID > 0)
 	{
 		`TRACE_IF("TargetRef.ObjectID > 0");
-		TargetEffects = AbilityTemplate.AbilityTargetEffects;
+		if (bAdditionalTarget)
+			TargetEffects = AbilityTemplate.AbilityMultiTargetEffects;
+		else
+			TargetEffects = AbilityTemplate.AbilityTargetEffects;
 		TargetObj = `XCOMHISTORY.GetGameStateForObjectID(TargetRef.ObjectID);
 		if (TargetObj != none)
 		{
@@ -311,7 +319,15 @@ static function NormalAbilityDamagePreviewWithOutcomes(XComGameState_Ability Abi
 				Rupture = DamageableTarget.GetRupturedValue();
 			}
 		}
-		bAsPrimaryTarget = true;
+		bAsPrimaryTarget = !bAdditionalTarget;
+		if (PreviewAttacker != none)
+			CalculatedHitChance = PreviewHitChance;
+		else if (XComGameState_Unit(TargetObj) != none && X2AbilityToHitCalc_StandardAim(AbilityTemplate.AbilityToHitCalc) != none)
+		{
+			PreviewTarget.PrimaryTarget = TargetRef;
+			CalculatedHitChance = AbilityState.GetShotBreakdown(PreviewTarget, PreviewBreakdown);
+			`TRACE("Damage preview calculated hit chance:" @ CalculatedHitChance @ "Ability:" @ AbilityName);
+		}
 	}
 	else if (AbilityTemplate.bUseLaunchedGrenadeEffects)
 	{
@@ -380,13 +396,13 @@ static function NormalAbilityDamagePreviewWithOutcomes(XComGameState_Ability Abi
 		}
 		else
 		{
-			GetWeaponDamagePreview(ApplyWeaponDamageEffect, TargetRef, AbilityState, bAsPrimaryTarget, NormalDamage, CritDamage, AllowsShield, NormalMitigationDamage, CritMitigationDamage, DisplayOutcomes, MitigatedOutcomes, bBuildOutcomes, Rupture);
+			GetWeaponDamagePreview(ApplyWeaponDamageEffect, TargetRef, AbilityState, bAsPrimaryTarget, NormalDamage, CritDamage, AllowsShield, NormalMitigationDamage, CritMitigationDamage, DisplayOutcomes, MitigatedOutcomes, bBuildOutcomes, Rupture, CalculatedHitChance, PreviewAttacker, PreviewAttackerEffect);
 		}
 	}
 
 	`TRACE("After foreach TargetEffects(Effect). AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 
-	if (AbilityTemplate.AbilityMultiTargetStyle != none)
+	if (!bSingleStrike && AbilityTemplate.AbilityMultiTargetStyle != none)
 	{
 		`TRACE_IF("AbilityTemplate.AbilityMultiTargetStyle != none");
 		BurstFire = X2AbilityMultiTarget_BurstFire(AbilityTemplate.AbilityMultiTargetStyle);
@@ -440,8 +456,9 @@ static function NormalAbilityDamagePreviewWithOutcomes(XComGameState_Ability Abi
  * @param MitigatedOutcomes   Shot outcomes with applicable armor mitigation, regardless of the display setting.
  * @param bBuildOutcomes   Whether to build probability distributions as well as ranges.
  * @param Rupture   Existing rupture damage bonus on the target.
+ * @param CalculatedHitChance   Hit chance to supply to damage modifier hooks.
  */
-static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, StateObjectReference TargetRef, XComGameState_Ability AbilityState, bool bAsPrimaryTarget, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out DamageBreakdown NormalMitigationDamage, out DamageBreakdown CritMitigationDamage, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes, bool bBuildOutcomes, int Rupture)
+static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, StateObjectReference TargetRef, XComGameState_Ability AbilityState, bool bAsPrimaryTarget, out DamageBreakdown NormalDamage, out DamageBreakdown CritDamage, out int AllowsShield, out DamageBreakdown NormalMitigationDamage, out DamageBreakdown CritMitigationDamage, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes, bool bBuildOutcomes, int Rupture, optional int CalculatedHitChance, optional XComGameState_Unit PreviewAttacker, optional X2Effect_Persistent PreviewAttackerEffect)
 {
 	local XComGameStateHistory History;
 	local XComGameState_Unit TargetUnit, SourceUnit;
@@ -491,7 +508,9 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	`TRACE("AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
 	
 	TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(TargetRef.ObjectID));
-	SourceUnit = XComGameState_Unit(History.GetGameStateForObjectID(AbilityState.OwnerStateObject.ObjectID));
+	SourceUnit = PreviewAttacker;
+	if (SourceUnit == none)
+		SourceUnit = XComGameState_Unit(History.GetGameStateForObjectID(AbilityState.OwnerStateObject.ObjectID));
 
 	`TRACE("HasTargetUnit:" @ (TargetUnit != none) $ ", HasSourceUnit:" @ (SourceUnit != none));
 
@@ -669,6 +688,7 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		TestEffectParams.PlayerStateObjectRef = SourceUnit.ControllingPlayer;
 	}
 	TestEffectParams.TargetStateObjectRef = TargetRef;
+	TestEffectParams.AbilityResultContext.CalculatedHitChance = CalculatedHitChance;
 	if (bAsPrimaryTarget)
 	{
 		`TRACE_IF("bAsPrimaryTarget");
@@ -712,6 +732,8 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 		EffectTemplate = EffectState.GetX2Effect();
 
 		DamageItem.Label=EffectTemplate.GetSpecialDamageMessageName();
+		if (DamageItem.Label == "" && AbilityState.GetMyTemplateName() == 'Kubikuri' && EffectTemplate.IsA('X2Effect_Kubikuri'))
+			DamageItem.Label = AbilityName;
 		DamageItemCrit.Label=DamageItem.Label;
 
 		TestEffectParams.AbilityResultContext.HitResult = eHit_Success;
@@ -860,7 +882,7 @@ static function GetWeaponDamagePreview(X2Effect_ApplyWeaponDamage WepDamEffect, 
 	{
 		AddWeaponEffectOutcomes(History, SourceUnit, TargetUnit, AbilityState, TestEffectParams, WepDamEffect,
 			RollDamage, RollSpread, RollCrit, PlusOneChances, Rupture, OriginalMitigation, RollPierce, RollShred,
-			!bDoesDamageIgnoreShields, DisplayOutcomes, MitigatedOutcomes);
+			!bDoesDamageIgnoreShields, DisplayOutcomes, MitigatedOutcomes, PreviewAttackerEffect);
 	}
 
 	`TRACE_EXIT("AbilityState.GetMyFriendlyName():" @ AbilityName $ ", NormalDamage:" @ DamageBreakdownToString(NormalDamage) $ ", CritDamage:" @ DamageBreakdownToString(CritDamage));
@@ -914,14 +936,28 @@ static function AddDamageRollComponent(WeaponDamageValue Value, out int Damage, 
 static function AddWeaponEffectOutcomes(XComGameStateHistory History, XComGameState_Unit SourceUnit, XComGameState_Unit TargetUnit,
 	XComGameState_Ability AbilityState, EffectAppliedData Params, X2Effect_ApplyWeaponDamage WepDamEffect,
 	int BaseDamage, int Spread, int CritBonus, const out array<int> PlusOneChances, int Rupture, int Armor, int BasePierce, int BaseShred,
-	bool bAllowsShield, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes)
+	bool bAllowsShield, out ShotDamageOutcomes DisplayOutcomes, out ShotDamageOutcomes MitigatedOutcomes, optional X2Effect_Persistent PreviewAttackerEffect)
 {
 	local array<DamageBreakdownOutcome> Rolls;
-	local ShotDamageOutcomes Unmitigated, Mitigated;
+	local ShotDamageOutcomes Unmitigated, Mitigated, KillOutcomes;
 	local DamageBreakdownOutcome Roll;
 	local int Damage, PostArmor, Pierce, Shred;
+	local float RepeaterChance;
+	local int DamageToKill;
+	local bool bRepeaterBypassesSustain;
 
 	class'DamageOutcomeLib'.static.BuildWeaponOutcomes(BaseDamage, Spread, PlusOneChances, Rolls);
+	if (WepDamEffect.bAllowFreeKill && TargetUnit != none)
+	{
+		RepeaterChance = GetRepeaterChance(XComGameState_Item(History.GetGameStateForObjectID(Params.ItemStateObjectRef.ObjectID)));
+		if (RepeaterChance > 0.0)
+		{
+			DamageToKill = int(TargetUnit.GetCurrentStat(eStat_HP) + TargetUnit.GetCurrentStat(eStat_ShieldHP));
+			bRepeaterBypassesSustain = Function'XComGame.X2Effect_Persistent.FreeKillOnDamage_CH' != none;
+			`DEBUG("REPEATER_PREVIEW" @ AbilityState.GetMyTemplateName() @ "ProcChanceOnDamage=" @ RepeaterChance
+				@ "BypassesSustain=" @ bRepeaterBypassesSustain);
+		}
+	}
 	`DEBUG("PLUSONE_INPUT: Ability=" @ AbilityState.GetMyFriendlyName() @ "BaseDamage=" @ BaseDamage @ "Spread=" @ Spread @ "PlusOneCount=" @ PlusOneChances.Length);
 	foreach PlusOneChances(Pierce)
 		`DEBUG("PLUSONE_CHANCE: " @ Pierce);
@@ -934,40 +970,93 @@ static function AddWeaponEffectOutcomes(XComGameStateHistory History, XComGameSt
 		Params.AbilityResultContext.HitResult = eHit_Success;
 		Pierce = BasePierce;
 		Shred = BaseShred;
-		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min, Rupture, Pierce, Shred);
+		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min, Rupture, Pierce, Shred, PreviewAttackerEffect);
 		PostArmor = MitigateDamageRoll(Damage, Armor, Pierce, Shred, bAllowsShield, Params, WepDamEffect);
 		class'DamageOutcomeLib'.static.AddOutcome(Unmitigated.Normal, Damage, Roll.Chance, "Normal before armor");
 		class'DamageOutcomeLib'.static.AddOutcome(Mitigated.Normal, PostArmor, Roll.Chance, "Normal after armor");
+		if (RepeaterChance > 0.0)
+			AddRepeaterOutcome(KillOutcomes.Normal, Roll.Chance, Damage, PostArmor, Shred, DamageToKill, RepeaterChance, bRepeaterBypassesSustain);
 
 		Params.AbilityResultContext.HitResult = eHit_Crit;
 		Pierce = BasePierce;
 		Shred = BaseShred;
-		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min + CritBonus, Rupture, Pierce, Shred);
+		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll, Roll.Damage.Min + CritBonus, Rupture, Pierce, Shred, PreviewAttackerEffect);
 		PostArmor = MitigateDamageRoll(Damage, Armor, Pierce, Shred, bAllowsShield, Params, WepDamEffect);
 		class'DamageOutcomeLib'.static.AddOutcome(Unmitigated.Crit, Damage, Roll.Chance, "Crit before armor");
 		class'DamageOutcomeLib'.static.AddOutcome(Mitigated.Crit, PostArmor, Roll.Chance, "Crit after armor");
+		if (RepeaterChance > 0.0)
+			AddRepeaterOutcome(KillOutcomes.Crit, Roll.Chance, Damage, PostArmor, Shred, DamageToKill, RepeaterChance, bRepeaterBypassesSustain);
 
 		Params.AbilityResultContext.HitResult = eHit_Graze;
 		Pierce = BasePierce;
 		Shred = BaseShred;
 		Damage = ApplyRolledDamageModifiers(History, SourceUnit, TargetUnit, AbilityState, Params, WepDamEffect, Roll,
-			int(float(Roll.Damage.Min) * WepDamEffect.GRAZE_DMG_MULT), Rupture, Pierce, Shred);
+			int(float(Roll.Damage.Min) * WepDamEffect.GRAZE_DMG_MULT), Rupture, Pierce, Shred, PreviewAttackerEffect);
 		PostArmor = MitigateDamageRoll(Damage, Armor, Pierce, Shred, bAllowsShield, Params, WepDamEffect);
 		class'DamageOutcomeLib'.static.AddOutcome(Unmitigated.Graze, Damage, Roll.Chance, "Graze before armor");
 		class'DamageOutcomeLib'.static.AddOutcome(Mitigated.Graze, PostArmor, Roll.Chance, "Graze after armor");
+		if (RepeaterChance > 0.0)
+			AddRepeaterOutcome(KillOutcomes.Graze, Roll.Chance, Damage, PostArmor, Shred, DamageToKill, RepeaterChance, bRepeaterBypassesSustain);
 	}
 
 	if (Get_SHOW_MITIGATION())
 		class'DamageOutcomeLib'.static.AddShotOutcomes(DisplayOutcomes, Mitigated);
 	else
 		class'DamageOutcomeLib'.static.AddShotOutcomes(DisplayOutcomes, Unmitigated);
-	class'DamageOutcomeLib'.static.AddShotOutcomes(MitigatedOutcomes, Mitigated);
+	if (RepeaterChance > 0.0)
+		class'DamageOutcomeLib'.static.AddShotOutcomes(MitigatedOutcomes, KillOutcomes);
+	else
+		class'DamageOutcomeLib'.static.AddShotOutcomes(MitigatedOutcomes, Mitigated);
 	LogOutcomeList("PLUSONE_FINAL_NORMAL", Unmitigated.Normal);
 	LogOutcomeList("PLUSONE_FINAL_CRIT", Unmitigated.Crit);
 	LogOutcomeList("PLUSONE_FINAL_GRAZE", Unmitigated.Graze);
 	LogOutcomeList("PLUSONE_FINAL_MITIGATED_NORMAL", Mitigated.Normal);
 	LogOutcomeList("PLUSONE_FINAL_MITIGATED_CRIT", Mitigated.Crit);
 	LogOutcomeList("PLUSONE_FINAL_MITIGATED_GRAZE", Mitigated.Graze);
+}
+
+/** Reads the chance of a stock Repeater proc from the weapon's installed upgrades. */
+private static function float GetRepeaterChance(XComGameState_Item Weapon)
+{
+	local array<X2WeaponUpgradeTemplate> Upgrades;
+	local X2WeaponUpgradeTemplate Upgrade;
+	local int SuccessfulRolls;
+	local float NoProcChance;
+
+	if (Weapon == none)
+	{
+		`TRACE("REPEATER_SKIP: Damage effect has no source item");
+		return 0.0;
+	}
+	Upgrades = Weapon.GetMyWeaponUpgradeTemplates();
+	NoProcChance = 1.0;
+	foreach Upgrades(Upgrade)
+	{
+		if (Upgrade == none || (Upgrade.DataName != 'FreeKillUpgrade_Bsc'
+			&& Upgrade.DataName != 'FreeKillUpgrade_Adv' && Upgrade.DataName != 'FreeKillUpgrade_Sup'))
+			continue;
+		if (Upgrade.FreeKillFn == none || Upgrade.GetBonusAmountFn == none)
+		{
+			`TRACE("REPEATER_SKIP: Missing free-kill callback or bonus getter on" @ Upgrade.DataName);
+			continue;
+		}
+		// Assume the stock roll rule for these templates. Bound delegate equality can reject stock upgrades.
+		SuccessfulRolls = Clamp(Upgrade.GetBonusAmountFn(Upgrade) + 1, 0, 100);
+		`DEBUG("REPEATER_UPGRADE" @ Weapon.GetMyTemplateName() @ Upgrade.DataName @ "ProcChance%=" @ SuccessfulRolls);
+		NoProcChance *= 1.0 - SuccessfulRolls / 100.0;
+	}
+	return 1.0 - NoProcChance;
+}
+
+/** Splits one damaging outcome into its regular and Repeater branches. */
+private static function AddRepeaterOutcome(out array<DamageBreakdownOutcome> Outcomes, float RollChance,
+	int RawDamage, int MitigatedDamage, int Shred, int DamageToKill, float RepeaterChance, bool bBypassesSustain)
+{
+	if ((RawDamage <= 0 && Shred <= 0) || DamageToKill <= 0 || (!bBypassesSustain && MitigatedDamage >= DamageToKill))
+		RepeaterChance = 0.0;
+
+	class'DamageOutcomeLib'.static.AddOutcome(Outcomes, MitigatedDamage, RollChance * (1.0 - RepeaterChance));
+	class'DamageOutcomeLib'.static.AddOutcome(Outcomes, DamageToKill, RollChance * RepeaterChance, , bBypassesSustain);
 }
 
 /**
@@ -1032,7 +1121,7 @@ static function int MitigateDamageRoll(int Damage, int Armor, int Pierce, int Sh
  */
 static function int ApplyRolledDamageModifiers(XComGameStateHistory History, XComGameState_Unit SourceUnit, XComGameState_Unit TargetUnit,
 	XComGameState_Ability AbilityState, const out EffectAppliedData Params, X2Effect_ApplyWeaponDamage WepDamEffect,
-	DamageBreakdownOutcome Roll, int Damage, int Rupture, out int Pierce, out int Shred)
+	DamageBreakdownOutcome Roll, int Damage, int Rupture, out int Pierce, out int Shred, optional X2Effect_Persistent PreviewAttackerEffect)
 {
 	local StateObjectReference EffectRef;
 	local XComGameState_Effect EffectState;
@@ -1117,6 +1206,13 @@ static function int ApplyRolledDamageModifiers(XComGameStateHistory History, XCo
 		Shred += EffectTemplate.GetExtraShredValue(EffectState, SourceUnit, Target, AbilityState, Params);
 		if (bTrace)
 			`TRACE("OUTCOME_MODIFIER: GetExtraArmorPiercing. Effect=" @ EffectTemplate.EffectName @ "Delta=" @ ExtraPierce @ "PierceAfter=" @ Pierce);
+	}
+	if (PreviewAttackerEffect != none)
+	{
+		IntegerModifier = PreviewAttackerEffect.GetAttackingDamageModifier_CH(none, SourceUnit, Target, AbilityState, Params, Damage, WepDamEffect);
+		if (bTrace)
+			TraceRollModifier("GetAttackingDamageModifier_CH", PreviewAttackerEffect, Damage, IntegerModifier);
+		Damage += IntegerModifier;
 	}
 	UnconditionalShred = Shred;
 	foreach SourceUnit.AffectedByEffects(EffectRef)
