@@ -131,6 +131,6 @@ static function string GetDisplayString()
 defaultproperties
 {
     MajorVersion = 0
-    MinorVersion = 4
-    PatchVersion = 3
+    MinorVersion = 5
+    PatchVersion = 0
 }

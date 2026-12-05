@@ -426,11 +426,11 @@ static function NormalAbilityDamagePreviewWithOutcomes(XComGameState_Ability Abi
 			`TRACE("Adjusted damage based on BurstFire. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", DamageItem:" @ DamageInfoToString(DamageItem));
 		}
 	}
-	if (Rupture > 0)
+	if (Rupture > 0 && (NormalDamage.Min > 0 || NormalDamage.Max > 0))
 	{
-		`TRACE_IF("Rupture > 0");
-		DamageItem.Min = Rupture;
-		DamageItem.Max = Rupture;
+		`TRACE_IF("Rupture > 0 && (NormalDamage.Min > 0 || NormalDamage.Max > 0)");
+		DamageItem.Min = NormalDamage.Min > 0 ? Rupture : 0;
+		DamageItem.Max = NormalDamage.Max > 0 ? Rupture : 0;
 		DamageItem.Label = class'X2StatusEffects'.default.RupturedFriendlyName;
 		`ADDDAMITEM(Normal);
 		`TRACE("Added Damage Item. AbilityState.GetMyFriendlyName():" @ AbilityName $ ", DamageItem:" @ DamageInfoToString(DamageItem));
