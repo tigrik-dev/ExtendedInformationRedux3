@@ -11,9 +11,19 @@
  *
  * @author Mr. Nice
  */
-class HitCalcLib extends Object;
+class HitCalcLib extends Object config(ShotHUD);
 
 `include(ExtendedInformationRedux3\Src\ExtendedInformationRedux3\EIR_LoggerMacros.uci)
+
+struct AttackerHitResultRule
+{
+	var name EffectClass;
+	var name EffectName;
+	var EAbilityHitResult FromResult;
+	var EAbilityHitResult ToResult;
+};
+
+var config array<AttackerHitResultRule> AttackerHitResultRules;
 
 var localized string LOWER_DIFFICULTY_MSG;
 var localized string MISS_STREAK_MSG;
@@ -66,6 +76,92 @@ static function int GetShotBreakdownDiffAdjust(XComGameState_Ability kAbility, A
 	}
 	`TRACE_EXIT("HitChance:" @ HitChance $ ", DiffAdjust:" @ DiffAdjust);
 	return HitChance;
+}
+
+/**
+ * Applies supported attacker hit-result changes before resolving primary melee counters.
+ * @return Fraction of the remaining damaging rolls that survive the guaranteed-hit counter roll.
+ */
+static function float PrepareDamageRolls(XComGameState_Ability Ability, StateObjectReference TargetRef,
+	out ShotBreakdown Breakdown, optional bool bAdditionalTarget)
+{
+	local XComGameStateHistory History;
+	local X2AbilityTemplate Template;
+	local X2AbilityToHitCalc_StandardAim Aim;
+	local XComGameState_Unit Target;
+	local UnitValue Counterattack;
+	local int GrazeToCounter, MissToCounter, GuaranteedCounterChance;
+
+	Template = Ability.GetMyTemplate();
+	Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+	if (Aim == none)
+		return 1.0;
+
+	History = `XCOMHISTORY;
+	Target = XComGameState_Unit(History.GetGameStateForObjectID(TargetRef.ObjectID));
+	if (Target == none)
+		return 1.0;
+
+	ApplyAttackerHitResultRules(History, Ability, Breakdown);
+	if (bAdditionalTarget || !Aim.bMeleeAttack || Template.Hostility != eHostility_Offensive || Template.bIsASuppressionEffect
+		|| Target.Untouchable > 0 || Target.IsImpaired()
+		|| !Target.GetUnitValue(class'X2Ability'.default.CounterattackDodgeEffectName, Counterattack)
+		|| Counterattack.fValue != class'X2Ability'.default.CounterattackDodgeUnitValue
+		|| !Template.TargetEffectsDealDamage(Ability.GetSourceWeapon(), Ability))
+		return 1.0;
+
+	GrazeToCounter = Breakdown.ResultTable[eHit_Graze];
+	MissToCounter = Breakdown.ResultTable[eHit_Miss];
+	Breakdown.ResultTable[eHit_Graze] = 0;
+	Breakdown.ResultTable[eHit_Miss] = 0;
+	Breakdown.ResultTable[eHit_CounterAttack] += GrazeToCounter + MissToCounter;
+
+	// The dodge is already in the hit table. Only guaranteed melee rolls get a separate counter roll.
+	if (Aim.bGuaranteedHit)
+		GuaranteedCounterChance = Clamp(class'X2Ability_Muton'.default.COUNTERATTACK_DODGE_AMOUNT, 0, 100);
+	`DEBUG("MELEE_COUNTERATTACK" @ Template.DataName @ Target.GetMyTemplateName() @ "GrazeToCounter%=" @ GrazeToCounter
+		@ "MissToCounter%=" @ MissToCounter @ "GuaranteedHitCounterRoll%=" @ GuaranteedCounterChance);
+	return 1.0 - GuaranteedCounterChance / 100.0;
+}
+
+/** Moves probability between hit results for known deterministic attacker effects. */
+private static function ApplyAttackerHitResultRules(XComGameStateHistory History, XComGameState_Ability Ability, out ShotBreakdown Breakdown)
+{
+	local XComGameState_Unit Attacker;
+	local StateObjectReference EffectRef;
+	local XComGameState_Effect EffectState;
+	local X2Effect_Persistent Effect;
+	local AttackerHitResultRule Rule;
+	local int MovedChance;
+
+	Attacker = XComGameState_Unit(History.GetGameStateForObjectID(Ability.OwnerStateObject.ObjectID));
+	if (Attacker == none)
+		return;
+
+	foreach Attacker.AffectedByEffects(EffectRef)
+	{
+		EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectRef.ObjectID));
+		if (EffectState == none)
+			continue;
+		Effect = EffectState.GetX2Effect();
+		if (Effect == none)
+			continue;
+
+		foreach default.AttackerHitResultRules(Rule)
+		{
+			if (Effect.Class.Name != Rule.EffectClass || Effect.EffectName != Rule.EffectName)
+				continue;
+			MovedChance = Breakdown.ResultTable[Rule.FromResult];
+			if (MovedChance > 0 && Rule.FromResult != Rule.ToResult)
+			{
+				Breakdown.ResultTable[Rule.FromResult] = 0;
+				Breakdown.ResultTable[Rule.ToResult] += MovedChance;
+				`DEBUG("HIT_RESULT_PREVIEW" @ Ability.GetMyTemplateName() @ Effect.EffectName
+					@ Rule.FromResult @ "->" @ Rule.ToResult @ "MovedChance%=" @ MovedChance);
+			}
+			break;
+		}
+	}
 }
 
 /**

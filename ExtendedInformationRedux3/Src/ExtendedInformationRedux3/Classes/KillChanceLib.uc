@@ -327,7 +327,8 @@ static function int GetKillChanceFromOutcomes(ShotBreakdown Breakdown, const out
 	`DEBUG("RollChance is conditional on the hit type. Only lethal rolls contribute to lethal roll weight.");
 	HitDamageChance = ChanceToKillFromRolls(Outcomes.Normal, Sustain, "Normal hit");
 	CritDamageChance = ChanceToKillFromRolls(Outcomes.Crit, Sustain, "Crit");
-	GrazeDamageChance = ChanceToKillFromRolls(Outcomes.Graze, Sustain, "Graze");
+	if (Breakdown.ResultTable[eHit_Graze] > 0)
+		GrazeDamageChance = ChanceToKillFromRolls(Outcomes.Graze, Sustain, "Graze");
 	HitContribution = Breakdown.ResultTable[eHit_Success] * HitDamageChance;
 	CritContribution = Breakdown.ResultTable[eHit_Crit] * CritDamageChance;
 	GrazeContribution = Breakdown.ResultTable[eHit_Graze] * GrazeDamageChance;

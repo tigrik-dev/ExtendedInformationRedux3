@@ -235,7 +235,7 @@ simulated function Update()
     local bool isValidShot, IsSkPostMelee;
     local string ShotName, ShotDescription, StatContestEffectChances, ApplyChanceAbilityChances;
     local int HitChance, skHitChance, CritChance, GrazeChance, TargetIndex, AimBonus, skAimBonus, BarOffsetY;
-    local ShotBreakdown kBreakdown;
+    local ShotBreakdown kBreakdown, DamageShotBreakdown;
     local StateObjectReference Target, EmptyRef;
     local XComGameState_Ability SelectedAbilityState, skAbilityState;
     local X2AbilityTemplate SelectedAbilityTemplate;
@@ -395,9 +395,12 @@ simulated function Update()
 					bSequenceMetrics = class'MultiStrikeDamageLib'.static.TryGetSequenceMetrics(SelectedAbilityState, UnitState,
 						kTarget, kBreakdown, fExpectedDamage, SequenceKillChance);
 			}
+			DamageShotBreakdown = kBreakdown;
+			if (bBuildDamageOutcomes && !bSequenceMetrics && !bEnableTestMode)
+				StrikeActivationChance *= class'HitCalcLib'.static.PrepareDamageRolls(skAbilityState, kTarget.PrimaryTarget, DamageShotBreakdown);
 			if (bShowExpectedDamage && !bSequenceMetrics)
 			{
-				fExpectedDamage = class'ExpectedDamageLib'.static.GetExpectedDamageFromOutcomes(kBreakdown, DisplayOutcomes, StrikeActivationChance);
+				fExpectedDamage = class'ExpectedDamageLib'.static.GetExpectedDamageFromOutcomes(DamageShotBreakdown, DisplayOutcomes, StrikeActivationChance);
 			}
 
 			// If test mode is enabled - test how ShotHUD looks like with certain values in it
@@ -406,6 +409,7 @@ simulated function Update()
 				HitChance = iMockHit;
 				kBreakdown.ResultTable[eHit_Crit] = iMockCritChance;
 				kBreakdown.ResultTable[eHit_Graze] = iMockGraze;
+				DamageShotBreakdown = kBreakdown;
 				NormalDamage.Min = iMockMinDamage;
 				NormalDamage.Max = iMockMaxDamage;
 				CritDamage.Min = iMockCritMinDamageBonus;
@@ -643,7 +647,7 @@ simulated function Update()
 				if (bSequenceMetrics)
 					FontString = string(SequenceKillChance) $ "%";
 				else
-					FontString = string(class'KillChanceLib'.static.GetKillChanceFromOutcomes(kBreakdown, MitigatedOutcomes, kTarget, StrikeActivationChance, skAbilityState)) $ "%";
+					FontString = string(class'KillChanceLib'.static.GetKillChanceFromOutcomes(DamageShotBreakdown, MitigatedOutcomes, kTarget, StrikeActivationChance, skAbilityState)) $ "%";
 				FontString = class'UIUtilities_Text'.static.GetColoredText(FontString, class'ColorLib'.static.IndexToEUIState(get_SHOTHUD_COLOR_KILL_CHANCE()), , SlotOffsets[j].bAlignRight ? "right" : "left");
 				FontString = class'UIUtilities_Text'.static.AddFontInfo(FontString,false,true, , ValueFontSize);
 				SlotValues[j].SetPosition(SlotOffsets[j].OffsetX-(TEXTWIDTH*int(SlotOffsets[j].bAlignRight))+IndexToOffsetX(j),(AlignOffsetY(TacticalHUD, SlotOffsets[j].OffsetY)));

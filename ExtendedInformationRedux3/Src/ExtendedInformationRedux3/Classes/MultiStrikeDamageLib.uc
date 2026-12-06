@@ -108,7 +108,7 @@ private static function bool FindStrikes(XComGameState_Ability First, XComGameSt
 }
 
 /** Adds the probability of each damage roll multiplied by its hit-type probability. */
-private static function AddHitType(out array<DamageBreakdownOutcome> Mixed, const out array<DamageBreakdownOutcome> Rolls, int Percent)
+private static function AddHitType(out array<DamageBreakdownOutcome> Mixed, const out array<DamageBreakdownOutcome> Rolls, float Percent)
 {
 	local DamageBreakdownOutcome Roll;
 
@@ -129,7 +129,8 @@ private static function bool GetStrikeDamage(XComGameState_Ability Strike, Avail
 {
 	local DamageBreakdown Normal, Crit, NormalArmor, CritArmor;
 	local ShotDamageOutcomes DisplayRolls, MitigatedRolls;
-	local int AllowsShield, HitPct, CritPct, GrazePct, MissPct;
+	local int AllowsShield;
+	local float HitPct, CritPct, GrazePct, MissPct, DamageChance;
 
 	class'DamagePreviewLib'.static.NormalAbilityDamagePreviewWithOutcomes(Strike, Target.PrimaryTarget, Normal, Crit, AllowsShield,
 		NormalArmor, CritArmor, DisplayRolls, MitigatedRolls, true, bSingleStrike, bAdditionalTarget,
@@ -142,11 +143,12 @@ private static function bool GetStrikeDamage(XComGameState_Ability Strike, Avail
 		MitigatedRolls = DisplayRolls;
 	}
 
-	HitPct = Breakdown.ResultTable[eHit_Success];
-	CritPct = Breakdown.ResultTable[eHit_Crit];
-	GrazePct = Breakdown.ResultTable[eHit_Graze];
-	MissPct = 100 - HitPct - CritPct - GrazePct;
-	if (Min(Min(HitPct, CritPct), Min(GrazePct, MissPct)) < 0)
+	DamageChance = class'HitCalcLib'.static.PrepareDamageRolls(Strike, Target.PrimaryTarget, Breakdown, bAdditionalTarget);
+	HitPct = Breakdown.ResultTable[eHit_Success] * DamageChance;
+	CritPct = Breakdown.ResultTable[eHit_Crit] * DamageChance;
+	GrazePct = Breakdown.ResultTable[eHit_Graze] * DamageChance;
+	MissPct = 100.0 - HitPct - CritPct - GrazePct;
+	if (FMin(FMin(HitPct, CritPct), FMin(GrazePct, MissPct)) < 0)
 		return false;
 	`DEBUG("MULTISTRIKE_ROLL" @ Strike.GetMyTemplateName() @ "Normal%=" @ HitPct @ "Crit%=" @ CritPct @ "Graze%=" @ GrazePct @ "ZeroDamage%=" @ MissPct);
 	Display.Length = 0;

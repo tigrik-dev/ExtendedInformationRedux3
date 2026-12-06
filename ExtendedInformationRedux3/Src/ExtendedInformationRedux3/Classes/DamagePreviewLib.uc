@@ -1735,8 +1735,9 @@ static function ApplyPostDefaultDamageModifierEffects(
 				EffectState, SourceUnit, Target, AbilityState,
 				ApplyEffectParameters, NormalDamage.Max + CritDamage.Max, WepDamEffect, NewGameState);
 
-			DamageItemCrit.Min = int(CritModMin - NormalModMin);
-			DamageItemCrit.Max = int(CritModMax - NormalModMax);
+			// The crit row is relative to the already truncated normal damage bonus.
+			DamageItemCrit.Min = int(CritModMin) - DamageItem.Min;
+			DamageItemCrit.Max = int(CritModMax) - DamageItem.Max;
 
 			CurDamageCritMin += CritModMin;
 			CurDamageCritMax += CritModMax;
@@ -1784,8 +1785,8 @@ static function ApplyPostDefaultDamageModifierEffects(
 				EffectState, SourceUnit, TargetUnit, AbilityState,
 				ApplyEffectParameters, NormalDamage.Max + CritDamage.Max, WepDamEffect, NewGameState);
 
-			DamageItemCrit.Min = int(CritModMin - NormalModMin);
-			DamageItemCrit.Max = int(CritModMax - NormalModMax);
+			DamageItemCrit.Min = int(CritModMin) - DamageItem.Min;
+			DamageItemCrit.Max = int(CritModMax) - DamageItem.Max;
 
 			CurDamageCritMin += CritModMin;
 			CurDamageCritMax += CritModMax;
